@@ -938,10 +938,14 @@ struct IslandView: View {
         return parts.joined(separator: " · ")
     }
 
-    /// Copy, Verify, Transcode or Upload, beside the card name.
+    /// Copy, Verify, Transcode or Upload, beside the card name, then "slow" in orange while a card
+    /// copies under its minimum (only with the slow copy warning on).
     private func kindTag(_ job: Job, size: CGFloat) -> some View {
-        Text(job.kindTag).font(.system(size: size, weight: .medium))
-            .foregroundColor(palette.faint).lineLimit(1).fixedSize()
+        HStack(spacing: 4) {
+            Text(job.kindTag).foregroundColor(palette.faint)
+            if store.slowCard(job) != nil { Text("slow").foregroundColor(.orange) }
+        }
+        .font(.system(size: size, weight: .medium)).lineLimit(1).fixedSize()
     }
 
 }
