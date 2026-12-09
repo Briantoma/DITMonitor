@@ -19,6 +19,8 @@ final class Preferences: ObservableObject {
     @Published var notifyLogs: Bool { didSet { defaults.set(notifyLogs, forKey: "notifyLogs") } }
     /// DaVinci Resolve's render queue listed with Silverstack's jobs.
     @Published var followResolve: Bool { didSet { defaults.set(followResolve, forKey: "followResolve") } }
+    /// A Mac notification when a Resolve render finishes, fails or is stopped.
+    @Published var notifyResolve: Bool { didSet { defaults.set(notifyResolve, forKey: "notifyResolve") } }
     /// Whose job the menu bar follows when Silverstack and Resolve both have one running.
     @Published var menuBarFirst: MenuBarFirst { didSet { defaults.set(menuBarFirst.rawValue, forKey: "menuBarFirst") } }
     /// How often speed and time left change on screen, in seconds.
@@ -53,6 +55,7 @@ final class Preferences: ObservableObject {
         notifyJobs = flag("notifyJobs", false)
         notifyLogs = flag("notifyLogs", false)
         followResolve = flag("followResolve", true)
+        notifyResolve = flag("notifyResolve", true)
         menuBarOrder = MenuBarOptions.order(defaults.string(forKey: "menuBarOrder"))
         menuBarFirst = defaults.string(forKey: "menuBarFirst").flatMap(MenuBarFirst.init) ?? .silverstack
         refreshInterval = defaults.object(forKey: "refreshInterval") as? Double ?? 5
@@ -246,6 +249,8 @@ struct SettingsView: View {
                     RowSwitch(isOn: $prefs.followResolve)
                 }
                 Toggle("Notify when a job finishes, fails or stops", isOn: $prefs.notifyJobs)
+                Toggle("Notify when a Resolve render finishes or fails", isOn: $prefs.notifyResolve)
+                    .disabled(!prefs.followResolve)
                 Toggle("Notify when Silverstack's logs can't be read", isOn: $prefs.notifyLogs)
             }
             Section {

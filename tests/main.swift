@@ -501,6 +501,7 @@ var doneRenders = renders
 doneRenders[1].status = "Complete"; doneRenders[1].percent = 100; doneRenders[1].msLeft = nil; doneRenders[1].msTaken = 450000
 queue.update(doneRenders, rendering: true, now: second(500))
 check(queue.recent.map(\.id), ["resolve-j2"], "a render seen finishing goes to past jobs")
+check(queue.recent.map(\.state), [.succeeded], "filed as done, not as still rendering")
 check(queue.recent.first?.startedAt, second(50), "its start from Resolve's render time")
 check(queue.recent.first?.isRender, true, "blue tick")
 queue.update(doneRenders, rendering: true, now: second(510))

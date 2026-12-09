@@ -1077,13 +1077,15 @@ final class ResolveQueue {
             } else {
                 rates[id] = nil
             }
-            if state.isFinished && !job.state.isFinished {
+            let ends = state.isFinished && !job.state.isFinished
+            job.state = state
+            if ends {
                 job.endedAt = now
                 if let taken = render.msTaken, taken > 0 { job.startedAt = now.addingTimeInterval(-taken / 1000) }
                 job.lastActivity = now
+                // Filed with its final state, which past jobs and notifications read.
                 recent.insert(job, at: 0)
             }
-            job.state = state
             left[id] = isRendering ? render.msLeft.map { $0 / 1000 } : nil
             followed[id] = job
             // Failed ones stay until cleared, like Silverstack's.

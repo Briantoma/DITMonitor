@@ -168,7 +168,9 @@ final class Store: ObservableObject {
         let finished = sources.flatMap(\.tracker.recent) + resolve.recent
         if finished.map(\.signature) != lastFinished {
             lastFinished = finished.map(\.signature)
-            for job in finished where seenFinished.insert(job.id).inserted && prefs.notifyJobs { announce(job) }
+            for job in finished where seenFinished.insert(job.id).inserted {
+                if job.kind == "Resolve" ? prefs.notifyResolve && prefs.followResolve : prefs.notifyJobs { announce(job) }
+            }
             // Jobs that ended before the list was last cleared stay out of it.
             saved = PastJob.merge(finished.filter { ($0.endedAt ?? $0.lastActivity) > pastJobsCleared }, into: saved, now: Date())
             if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "pastJobs.saved") }
@@ -233,6 +235,15 @@ final class Store: ObservableObject {
     }
 
     private func announce(_ job: Job) {
+        if job.kind == "Resolve" {
+            // "Render done" with the first clip, then frames, time taken and the timeline.
+            let outcome = job.state == .succeeded ? "Render done" : job.state == .failed ? "Render failed" : "Render stopped"
+            let took = job.endedAt.map { Format.duration($0.timeIntervalSince(job.startedAt)) }
+            let frames = job.info.flatMap { $0.totalTasks > 0 ? "\($0.totalTasks) frames" : nil }
+            let body = [job.title, [frames, took].compactMap { $0 }.joined(separator: " · "), job.workflow]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+            return Notifier.post(id: "end-\(job.id)", title: "DaVinci Resolve · \(outcome)", body: body, alarm: job.state != .succeeded)
+        }
         let outcome = job.state == .succeeded ? "finished" : job.state == .failed ? "failed" : "stopped"
         Notifier.post(id: "end-\(job.id)", title: "\(job.kindLabel) \(outcome)", body: job.title, alarm: job.state != .succeeded)
     }
