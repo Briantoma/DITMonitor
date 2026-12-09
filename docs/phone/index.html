@@ -10,7 +10,7 @@
 <meta name="theme-color" content="#111111">
 <meta name="robots" content="noindex">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="apple-touch-icon" sizes="180x180" href="icon-180.png?v=2">
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
@@ -45,6 +45,8 @@
     background: #000; color: #aaa; font: 12px ui-monospace, Menlo, monospace; padding: 8px; resize: none;
   }
   .hidden { display: none; }
+  details.manual { margin-top: 14px; }
+  details.manual summary { color: #0a84ff; font-size: 15px; cursor: pointer; padding: 6px 0; }
   .live h2 { font-size: 15px; margin: 0 0 2px; }
   .updated { color: #888; font-size: 13px; margin-bottom: 12px; }
   .updated.stale { color: #ff9f0a; }
@@ -75,7 +77,7 @@
 
   <!-- Opened without the Mac's code: from a link rather than the QR code in Settings. -->
   <section class="card hidden" id="no-key">
-    <p>Open this page from the QR code in DIT Monitor on your Mac: <b>Settings › Phone › Add a Phone</b>.</p>
+    <p>Open this page from the QR code in DIT Monitor on your Mac: <b>Settings › Phone notifications › Add a Phone</b>.</p>
   </section>
 
   <!-- iPhone in Safari: notifications only reach pages opened from the Home Screen. -->
@@ -104,12 +106,15 @@
 
   <section class="card hidden" id="on">
     <p class="ok">Notifications are on.</p>
-    <p class="small" id="pairing-help">With Settings › Phone › Add a Phone open on the Mac, the Mac adds this phone by itself.</p>
+    <p class="small" id="pairing-help">With Settings › Phone notifications › Add a Phone open on the Mac, the Mac adds this phone by itself.</p>
     <button class="primary" id="send-button">Send to Mac</button>
     <p class="sent hidden" id="sent"></p>
-    <button class="secondary" id="copy-button">Copy</button>
-    <p class="small">Without internet on the Mac: tap Copy, then choose Paste from Phone on the Mac.</p>
-    <textarea id="code" readonly></textarea>
+    <details class="manual">
+      <summary>Manual pairing</summary>
+      <p class="small">When the Mac has no internet: tap Copy, send the code to the Mac (AirDrop, Messages…), and paste it in Settings › Phone notifications › Add a Phone.</p>
+      <button class="secondary" id="copy-button">Copy</button>
+      <textarea id="code" readonly></textarea>
+    </details>
     <button class="quiet" id="turn-off-button">Turn Off Notifications</button>
   </section>
 

@@ -124,15 +124,16 @@ final class PhoneCenter: ObservableObject {
 
     /// Reads what the phone page copied. A phone already added is replaced, so adding it again
     /// after it became unreachable just works.
-    func addFromClipboard() -> String? {
-        guard let text = NSPasteboard.general.string(forType: .string) else {
-            return "Nothing to paste: tap Copy on the phone first."
+    /// Manual pairing: the code the page's Copy button gives, pasted into Settings.
+    func add(code text: String) -> String? {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "Paste the code from the phone first: tap Manual pairing › Copy on the phone."
         }
         if text.contains(#""k""#), !text.contains(publicKey) {
             return "That was set up with another Mac's code. Scan this Mac's QR code on the phone, then copy again."
         }
         guard let phone = Phone.parse(text, expectedKey: publicKey) else {
-            return "That isn't what the DIT Monitor page copies. Tap Copy on the phone, then paste again."
+            return "That isn't the code the DIT Monitor page copies. Tap Copy on the phone, then paste it again."
         }
         add(phone)
         return nil
@@ -163,6 +164,12 @@ final class PhoneCenter: ObservableObject {
                 self.add(phone)
             }
         }.resume()
+    }
+
+    /// The name shown in Settings; the phone page names it "iPhone", "iPad" or "Android" at first.
+    func rename(_ phone: Phone, to name: String) {
+        guard let index = phones.firstIndex(where: { $0.id == phone.id }) else { return }
+        phones[index].device = name
     }
 
     func remove(_ phone: Phone) {

@@ -1317,7 +1317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         // The phones' master switch, for turning them quiet when back at the cart.
         if !PhoneCenter.shared.phones.isEmpty {
-            let phone = menu.addItem(withTitle: "Send to Phone", action: #selector(toggleSendToPhone), keyEquivalent: "")
+            let phone = menu.addItem(withTitle: "Phone notifications", action: #selector(toggleSendToPhone), keyEquivalent: "")
             phone.target = self
             phone.state = PhoneCenter.shared.sending ? .on : .off
         }

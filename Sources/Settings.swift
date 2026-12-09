@@ -187,6 +187,9 @@ struct SettingsView: View {
     @AppStorage("settings.phoneOpen") private var phoneOpen = false
     @ObservedObject var phone = PhoneCenter.shared
     @State private var phoneProblem: String?
+    @State private var pairingCode = ""
+    @AppStorage("settings.phoneEventsOpen") private var phoneEventsOpen = false
+    @AppStorage("settings.phoneRelayOpen") private var phoneRelayOpen = false
 
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
 
@@ -442,14 +445,16 @@ struct SettingsView: View {
     /// Phones that get notifications, adding one through its QR code, and what is sent.
     private var phoneSection: some View {
         Section {
-            Fold(title: "Phone", open: $phoneOpen,
+            Fold(title: "Phone notifications", open: $phoneOpen,
                  info: "Notifications on your phone, sent by this Mac through the phone's own push service (Apple's for an iPhone), with no account and no app to install. On iPhone it needs iOS 16.4 or later and the page added to the Home Screen.",
                  detail: phoneDetail)
             if phoneOpen {
                 ForEach(phone.phones) { device in
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(device.device)
+                            TextField("", text: Binding(get: { device.device }, set: { phone.rename(device, to: $0) }),
+                                      prompt: Text("Phone name"))
+                                .textFieldStyle(.plain).labelsHidden().multilineTextAlignment(.leading)
                             Text(device.unreachable ? "Not reachable – add it again" : "Added \(device.added.formatted(date: .abbreviated, time: .omitted))")
                                 .font(.caption).foregroundColor(device.unreachable ? .orange : .secondary)
                         }
@@ -472,14 +477,17 @@ struct SettingsView: View {
                                 ProgressView().controlSize(.small)
                                 Text("Waiting for the phone…").foregroundStyle(.secondary)
                             }
-                            Text("Without internet: tap Copy on the phone, then Paste from Phone.")
+                            Text("Manual pairing, without internet: on the phone tap Manual pairing › Copy, then paste the code here.")
                                 .font(.caption).foregroundStyle(.secondary)
                             HStack {
-                                Button("Paste from Phone") { phoneProblem = phone.addFromClipboard() }
-                                Button("Cancel") {
-                                    phone.adding = false
-                                    phoneProblem = nil
-                                }
+                                TextField("", text: $pairingCode, prompt: Text("Code from the phone"))
+                                    .labelsHidden().onSubmit(addByCode)
+                                Button("Add", action: addByCode).disabled(pairingCode.isEmpty)
+                            }
+                            Button("Cancel") {
+                                phone.adding = false
+                                phoneProblem = nil
+                                pairingCode = ""
                             }
                         }
                         .font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -492,10 +500,16 @@ struct SettingsView: View {
                 }
                 if let phoneProblem { Text(phoneProblem).font(.caption).foregroundStyle(.red) }
                 Group {
-                    Toggle("Send to Phone", isOn: $phone.sending)
+                    Toggle("Send notifications", isOn: $phone.sending)
+                    HStack(spacing: 4) {
+                        Text("Live progress on the phone page")
+                        InfoButton("The phone page shows the jobs as the island does, updated every minute while they run and within seconds when one starts, ends or fails. It goes through the relay, encrypted on this Mac so only your phones can read it.")
+                        Spacer()
+                        RowSwitch(isOn: $phone.live)
+                    }
                     HStack(spacing: 4) {
                         Text("Only when I'm away from the Mac")
-                        InfoButton("Sends only after 5 minutes without the keyboard or mouse being used on this Mac, so nothing arrives while you are at the cart. Send to Phone in the menu bar menu turns everything off.")
+                        InfoButton("Sends only after 5 minutes without the keyboard or mouse being used on this Mac, so nothing arrives while you are at the cart. Phone notifications in the menu bar menu turns everything off.")
                         Spacer()
                         RowSwitch(isOn: $phone.onlyWhenAway)
                     }
@@ -505,33 +519,52 @@ struct SettingsView: View {
                         TextField("", text: $phone.macName, prompt: Text(Host.current().localizedName ?? "Mac"))
                             .multilineTextAlignment(.trailing).frame(width: 180)
                     }
-                    Text("Send").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                    ForEach(PhoneEvent.allCases, id: \.self) { event in
-                        Toggle(isOn: Binding(get: { phone.events.contains(event) },
-                                             set: { on in if on { phone.events.insert(event) } else { phone.events.remove(event) } })) {
-                            Text(event.label)
-                            if event == .slow && !prefs.notifySlow {
-                                Text("Turn on Slow copy warning first").font(.caption).foregroundStyle(.secondary)
+                    Fold(title: "Notifications", open: $phoneEventsOpen,
+                         info: "What this Mac sends to the phones.",
+                         detail: "\(phone.events.filter { $0 != .slow || prefs.notifySlow }.count) on")
+                    if phoneEventsOpen {
+                        ForEach(PhoneEvent.allCases, id: \.self) { event in
+                            Toggle(isOn: Binding(get: { phone.events.contains(event) },
+                                                 set: { on in if on { phone.events.insert(event) } else { phone.events.remove(event) } })) {
+                                Text(event.label)
+                                if event == .slow && !prefs.notifySlow {
+                                    Text("Turn on Slow copy warning first").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
+                            .disabled(event == .slow && !prefs.notifySlow)
                         }
-                        .disabled(event == .slow && !prefs.notifySlow)
                     }
                     if let status = phoneStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
-                    HStack(spacing: 4) {
-                        Text("Live progress on the phone page")
-                        InfoButton("The phone page shows the jobs as the island does, updated every minute while they run and within seconds when one starts, ends or fails. It goes through DIT Monitor's relay on Cloudflare, encrypted on this Mac so only your phones can read it. Adding a phone also uses the relay.")
-                        Spacer()
-                        RowSwitch(isOn: $phone.live)
-                    }
-                    HStack {
-                        Text("Relay")
-                        Spacer()
-                        TextField("", text: $phone.customRelay, prompt: Text("DIT Monitor's own"))
-                            .multilineTextAlignment(.trailing).frame(width: 220)
-                    }
                 }
                 .disabled(phone.phones.isEmpty)
-                // Outside the greyed part: a second Mac has no phones until it pastes the first one's setup.
+                // Outside the greyed part: the relay is used to add the first phone, and a second Mac
+                // has no phones until it pastes the first one's setup.
+                Fold(title: "Relay", open: $phoneRelayOpen,
+                     info: "Adding a phone by itself and live progress go through a relay. Notifications don't.",
+                     detail: phone.customRelay.trimmingCharacters(in: .whitespaces).isEmpty ? "DIT Monitor's own" : "Your own")
+                if phoneRelayOpen {
+                    Text("The relay is a small Cloudflare Worker that passes on what this Mac and your phones leave for each other. Everything is encrypted before it leaves them: the relay can't read it. Notifications go straight from this Mac to the phones' push service and never use it.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Limits").font(.subheadline.weight(.semibold))
+                    Text("DIT Monitor's own relay runs on Cloudflare's free plan, shared by everyone who uses DIT Monitor: 100,000 requests a day. Past that it stops until midnight UTC: phones then need manual pairing, and the phone page stops updating. Notifications still arrive. A Mac with live progress on makes about 60 requests an hour while jobs run; an open phone page about 120.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text("Your own relay").font(.subheadline.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("1. Make a free account on cloudflare.com, and install Node.js from nodejs.org.")
+                        Text("2. On DIT Monitor's GitHub page, choose Code › Download ZIP, and open its relay folder.")
+                        Text("3. In Terminal, in that folder: npx wrangler login, then npx wrangler deploy.")
+                        Text("4. Paste the address it prints below, such as https://dit-monitor-relay.yourname.workers.dev.")
+                        Text("Phones already added switch to it with the next notification; the QR code carries it for new ones.")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Link("Relay on GitHub", destination: URL(string: "https://github.com/Briantoma/DITMonitor/tree/main/relay")!)
+                        Spacer()
+                        TextField("", text: $phone.customRelay, prompt: Text("DIT Monitor's own"))
+                            .multilineTextAlignment(.trailing).frame(width: 260)
+                    }
+                }
                 HStack(spacing: 4) {
                     Text("Another Mac")
                     InfoButton("To have two Macs send to the same Home Screen icon: Copy Setup here, then Paste Setup on the other Mac. It takes this Mac's code and phones; phones added on the other Mac before are dropped. The setup is secret: whoever has it can send to your phones.")
@@ -541,6 +574,11 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func addByCode() {
+        phoneProblem = phone.add(code: pairingCode)
+        if phoneProblem == nil { pairingCode = "" }
     }
 
     private var phoneStatus: String? {
