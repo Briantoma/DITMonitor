@@ -246,7 +246,9 @@ final class PhoneCenter: ObservableObject {
         // Every message carries where this Mac's live status is, so the page finds it even if it missed one.
         payload["live"] = ["relay": relay, "channel": liveChannel, "key": liveKey, "mac": shownMacName]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let request = try? WebPush.request(to: phone, payload: data, key: key, urgent: message.urgent) else { return }
+              // Always high: every message shows a notification wanted at once. Android holds
+              // normal-urgency pushes while the phone dozes, until Chrome next wakes.
+              let request = try? WebPush.request(to: phone, payload: data, key: key, urgent: true) else { return }
         URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             DispatchQueue.main.async {
