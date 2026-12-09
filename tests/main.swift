@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 var failures = 0
@@ -547,5 +548,69 @@ check(MenuBarOptions.move(.percent, to: .remaining, in: MenuBarOptions.figures).
 check(MenuBarStatus.text(for: [c1, v1], options: [.percent, .remaining], readouts: lefts, order: MenuBarOptions.order("remaining,percent")),
       "5m 0s · " + MenuBarStatus.text(for: [c1, v1], options: [.percent], readouts: lefts), "time left before the percentage")
 check(Format.fps(23.456), "23.5 FPS", "slow renders keep a decimal")
+
+// Web Push encryption, against the worked example in RFC 8291 (section 5 and appendix A).
+let rfcSender = try! P256.KeyAgreement.PrivateKey(rawRepresentation: Base64URL.decode("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw")!)
+let rfcBody = try! WebPush.encrypt(Data("When I grow up, I want to be a watermelon".utf8),
+    p256dh: Base64URL.decode("BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4")!,
+    auth: Base64URL.decode("BTBZMqHH6r4Tts7J_aSIgg")!, ephemeral: rfcSender, salt: Base64URL.decode("DGv6ra1nlYgDCS1FRnbzlw")!)
+check(Base64URL.encode(rfcBody.prefix(86)), "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8", "RFC 8291 header")
+check(Base64URL.encode(rfcBody.dropFirst(86)), "8pfeW0KbunFT06SuDKoJH9Ql87S1QUrdirN6GcG7sFz1y1sqLgVi1VhjVkHsUoEsbI_0LpXMuGvnzQ", "RFC 8291 ciphertext")
+// The request is signed with the Mac's key, for the push service's own address.
+let macKey = P256.Signing.PrivateKey()
+let auth = try! WebPush.authorization(endpoint: URL(string: "https://web.push.apple.com/QGuQyavXutnMei")!, key: macKey, now: second(0))
+let token = auth.dropFirst("vapid t=".count).components(separatedBy: ", k=")
+let jwt = token[0].split(separator: ".").map(String.init)
+check(token[1], WebPush.publicKey(of: macKey), "the Mac's public key")
+let claims = try! JSONSerialization.jsonObject(with: Base64URL.decode(jwt[1])!) as! [String: Any]
+check(claims["aud"] as? String, "https://web.push.apple.com", "audience is the push service")
+check(claims["exp"] as? Int, Int(second(0).timeIntervalSince1970) + 43200, "valid 12 hours")
+let signature = try! P256.Signing.ECDSASignature(rawRepresentation: Base64URL.decode(jwt[2])!)
+check(macKey.publicKey.isValidSignature(signature, for: Data("\(jwt[0]).\(jwt[1])".utf8)), true, "token signature")
+// What the page's Copy button gives.
+let pasted = #"{"v":1,"k":"KEY","device":"iPhone","endpoint":"https://web.push.apple.com/abc","keys":{"p256dh":"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4","auth":"BTBZMqHH6r4Tts7J_aSIgg"}}"#
+check(Phone.parse(pasted, expectedKey: "KEY")?.device, "iPhone", "a pasted phone")
+check(Phone.parse(pasted, expectedKey: "OTHER") == nil, true, "made for another Mac's key")
+check(Phone.parse("hello", expectedKey: "KEY") == nil, true, "not a phone")
+
+// Messages for the phone.
+func job(_ id: String, _ kind: String, _ state: JobState, start: Double, end: Double? = nil, active: Double? = nil) -> Job {
+    var job = Job(id: id, url: "", kind: kind, startedAt: second(start), lastActivity: second(active ?? end ?? start))
+    job.info = JobInfo(title: id, totalBytes: 100e9, totalTasks: 2)
+    job.currentFile = "a.MOV"
+    job.state = state
+    job.endedAt = end.map(second)
+    return job
+}
+let phoneWatch = PhoneWatch()
+let oldJob = job("OLD", "Copy", .succeeded, start: 0, end: 5)
+check(phoneWatch.update(live: [], finished: [oldJob], slow: [], now: second(10)), [], "jobs over at launch are not announced")
+let a1 = job("A001", "Copy", .running, start: 100, active: 100)
+check(phoneWatch.update(live: [a1], finished: [oldJob], slow: [], now: second(100)).count, 0, "nothing yet")
+var a1Done = a1; a1Done.state = .succeeded; a1Done.endedAt = second(400)
+var b1Failed = job("B001", "Verify", .failed, start: 150, end: 390); b1Failed.lastError = "Checksum mismatch"
+let pEnded = phoneWatch.update(live: [b1Failed], finished: [a1Done, oldJob], slow: [], now: second(401))
+check(pEnded.map(\.event), [.failed, .eachFinished], "a failure and a finished job")
+check(pEnded.first?.title, "❌ Verify failed: B001", "failure title")
+check(pEnded.first?.body, "Checksum mismatch", "failure reason")
+check(phoneWatch.update(live: [], finished: [a1Done, b1Failed], slow: [], now: second(430)), [], "waits a minute before the summary")
+let pSummary = phoneWatch.update(live: [], finished: [a1Done, b1Failed], slow: [], now: second(462))
+check(pSummary.map(\.title), ["⚠️ Jobs done · 1 failed or stopped"], "summary after a minute idle")
+check(pSummary.first?.body, "A001 · 100.0 GB · 5m 0s", "cards, size, time taken")
+check(phoneWatch.update(live: [], finished: [a1Done, b1Failed], slow: [], now: second(600)), [], "summary sent once")
+// Stuck: only when nothing else moves, once.
+let pQuiet = job("C001", "Copy", .running, start: 1000, active: 1000)
+_ = phoneWatch.update(live: [pQuiet], finished: [], slow: [], now: second(1000))
+let pMoving = job("D001", "Copy", .running, start: 1000, active: 1125)
+check(phoneWatch.update(live: [pQuiet, pMoving], finished: [], slow: [], now: second(1125)), [], "not stuck while another moves")
+check(phoneWatch.update(live: [pQuiet], finished: [], slow: [], now: second(1130)).map(\.event), [.stuck], "stuck after 2 minutes alone")
+check(phoneWatch.update(live: [pQuiet], finished: [], slow: [], now: second(1140)), [], "stuck sent once")
+let slowCard = SlowCard(jobID: "C001", card: "A002", group: .camera, speed: 310, minimum: 500)
+let slowMessages: [PhoneMessage] = phoneWatch.update(live: [pQuiet], finished: [], slow: [slowCard], now: second(1141))
+check(slowMessages.first?.title, "🐢 Slow copy: A002", "slow card")
+check(PhoneWatch.names(["A", "B", "C", "D", "E", "F", "G"]), "A, B, C, D, E +2 more", "five names then a count")
+var renderJob = job("resolve-1", "Resolve", .succeeded, start: 0, end: 600)
+renderJob.info?.title = "C007C001 + more"
+check(PhoneWatch.summary([a1Done, renderJob], now: second(700))?.body, "A001 · 100.0 GB · Resolve: C007C001 + more · 10m 0s", "renders named apart")
 
 if failures == 0 { print("All tests passed") } else { exit(1) }

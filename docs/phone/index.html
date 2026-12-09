@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>DIT Monitor</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="DIT Monitor">
+<meta name="theme-color" content="#111111">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: #111; color: #f2f2f2;
+    font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+    padding: max(28px, env(safe-area-inset-top)) 22px max(28px, env(safe-area-inset-bottom));
+  }
+  main { max-width: 420px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 26px; }
+  header img { width: 56px; height: 56px; border-radius: 13px; }
+  h1 { font-size: 22px; margin: 0; }
+  .mac { color: #999; font-size: 15px; }
+  .card { background: #1c1c1e; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+  .card p { margin: 0 0 12px; }
+  .card p:last-child { margin-bottom: 0; }
+  ol { margin: 0; padding-left: 22px; }
+  li { margin-bottom: 10px; }
+  li:last-child { margin-bottom: 0; }
+  .share { display: inline-block; width: 18px; height: 18px; vertical-align: -3px; }
+  button {
+    display: block; width: 100%; border: 0; border-radius: 12px; padding: 15px;
+    font: 600 17px -apple-system, BlinkMacSystemFont, sans-serif; margin-top: 12px; cursor: pointer;
+  }
+  .primary { background: #0a84ff; color: #fff; }
+  .secondary { background: #2c2c2e; color: #f2f2f2; }
+  .quiet { background: transparent; color: #ff453a; font-weight: 500; }
+  .ok { color: #30d158; font-weight: 600; }
+  .problem { color: #ff9f0a; }
+  textarea {
+    width: 100%; height: 90px; margin-top: 12px; border-radius: 10px; border: 1px solid #333;
+    background: #000; color: #aaa; font: 12px ui-monospace, Menlo, monospace; padding: 8px; resize: none;
+  }
+  .hidden { display: none; }
+  .small { color: #888; font-size: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="icon-180.png" alt="">
+    <div>
+      <h1>DIT Monitor</h1>
+      <div class="mac" id="mac"></div>
+    </div>
+  </header>
+
+  <!-- Opened without the Mac's code: from a link rather than the QR code in Settings. -->
+  <section class="card hidden" id="no-key">
+    <p>Open this page from the QR code in DIT Monitor on your Mac: <b>Settings › Phone › Add a Phone</b>.</p>
+  </section>
+
+  <!-- iPhone in Safari: notifications only reach pages opened from the Home Screen. -->
+  <section class="card hidden" id="add-to-home">
+    <p>To get notifications on iPhone, add this page to your Home Screen first:</p>
+    <ol>
+      <li>Tap <b>Share</b> <svg class="share" viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 11v9h14v-9"/></svg> in Safari's toolbar.</li>
+      <li>Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li>
+      <li>Open <b>DIT</b> from your Home Screen and come back to this step there.</li>
+    </ol>
+  </section>
+
+  <section class="card hidden" id="unsupported">
+    <p class="problem">This browser can't receive notifications.</p>
+    <p class="small">On iPhone it needs iOS 16.4 or later, and the page opened from the Home Screen.</p>
+  </section>
+
+  <section class="card hidden" id="turn-on">
+    <p>Get a notification when the jobs on this Mac are done, fail, copy slowly or get stuck.</p>
+    <button class="primary" id="turn-on-button">Turn On Notifications</button>
+    <p class="problem hidden" id="denied">Notifications are turned off for DIT in the phone's Settings › Notifications.</p>
+  </section>
+
+  <section class="card hidden" id="on">
+    <p class="ok">Notifications are on.</p>
+    <p>Tap <b>Copy</b>, then on the Mac choose <b>Paste from Phone</b> in Settings › Phone.</p>
+    <button class="primary" id="copy-button">Copy</button>
+    <textarea id="code" readonly></textarea>
+    <button class="quiet" id="turn-off-button">Turn Off Notifications</button>
+  </section>
+
+  <p class="small">Messages are sent by your Mac, encrypted, straight to your phone's push service. Nothing passes through this site.</p>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+// The Mac's name sits after "#", which is never sent to the server.
+const hash = new URLSearchParams(location.hash.slice(1));
+const key = query.get("k");
+const mac = hash.get("n");
+
+if (mac) {
+  $("mac").textContent = mac;
+  // The name the Home Screen offers when the page is added.
+  document.title = "DIT " + mac;
+  document.querySelector('meta[name="apple-mobile-web-app-title"]').content = "DIT " + mac;
+}
+
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.userAgent.includes("Macintosh") && navigator.maxTouchPoints > 1);
+const standalone = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+const canPush = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+function show(id) {
+  for (const section of ["no-key", "add-to-home", "unsupported", "turn-on", "on"]) {
+    $(section).classList.toggle("hidden", section !== id);
+  }
+}
+
+function fromBase64URL(text) {
+  const base = text.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((text.length + 3) % 4);
+  return Uint8Array.from(atob(base), c => c.charCodeAt(0));
+}
+
+function toBase64URL(buffer) {
+  return btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function device() {
+  const ua = navigator.userAgent;
+  if (/iPad/.test(ua) || (ua.includes("Macintosh") && navigator.maxTouchPoints > 1)) return "iPad";
+  if (/iPhone/.test(ua)) return "iPhone";
+  if (/Android/.test(ua)) return "Android phone";
+  if (/Macintosh/.test(ua)) return "Mac browser";
+  return "Browser";
+}
+
+async function registration() {
+  await navigator.serviceWorker.register("sw.js");
+  return navigator.serviceWorker.ready;
+}
+
+// What the Mac pastes: the Mac's key, so it can tell the phone was set up with its own code.
+function showSubscription(subscription) {
+  const json = subscription.toJSON();
+  $("code").value = JSON.stringify({ v: 1, k: key, device: device(), endpoint: json.endpoint, keys: json.keys });
+  show("on");
+}
+
+async function turnOn() {
+  $("denied").classList.add("hidden");
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") {
+    $("denied").classList.remove("hidden");
+    return;
+  }
+  const reg = await registration();
+  let subscription = await reg.pushManager.getSubscription();
+  // Made earlier with another Mac's code: one subscription per Home Screen icon.
+  if (subscription && subscription.options.applicationServerKey &&
+      toBase64URL(subscription.options.applicationServerKey) !== key) {
+    await subscription.unsubscribe();
+    subscription = null;
+  }
+  if (!subscription) {
+    subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromBase64URL(key) });
+  }
+  showSubscription(subscription);
+}
+
+async function start() {
+  if (!key) return show("no-key");
+  if (isIOS && !standalone) return show("add-to-home");
+  if (!canPush) return show("unsupported");
+  const reg = await registration();
+  const subscription = await reg.pushManager.getSubscription();
+  const sameMac = subscription && subscription.options.applicationServerKey &&
+    toBase64URL(subscription.options.applicationServerKey) === key;
+  if (sameMac && Notification.permission === "granted") return showSubscription(subscription);
+  show("turn-on");
+}
+
+$("turn-on-button").addEventListener("click", () => turnOn().catch(error => {
+  $("denied").textContent = "Couldn't turn notifications on: " + error.message;
+  $("denied").classList.remove("hidden");
+}));
+
+$("copy-button").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText($("code").value);
+    $("copy-button").textContent = "Copied";
+  } catch {
+    // No clipboard access: select the text for a manual copy.
+    $("code").select();
+    $("copy-button").textContent = "Select and copy the text below";
+  }
+  setTimeout(() => { $("copy-button").textContent = "Copy"; }, 2500);
+});
+
+$("turn-off-button").addEventListener("click", async () => {
+  const reg = await registration();
+  const subscription = await reg.pushManager.getSubscription();
+  if (subscription) await subscription.unsubscribe();
+  show("turn-on");
+});
+
+start().catch(error => {
+  show("unsupported");
+  $("unsupported").querySelector(".small").textContent = error.message;
+});
+</script>
+</body>
+</html>

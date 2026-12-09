@@ -115,6 +115,8 @@ final class Store: ObservableObject {
     let resolve = ResolveQueue()
     private let resolveReader = ResolveReader()
     private var resolveMisses = 0
+    /// Turns job changes into messages for the phones added in Settings.
+    private let phoneWatch = PhoneWatch()
     private var lastFinished: [String] = []
     /// Finished jobs kept between launches, newest first.
     private var saved: [PastJob] = UserDefaults.standard.data(forKey: "pastJobs.saved")
@@ -256,6 +258,8 @@ final class Store: ObservableObject {
             // The log can get ahead of the database saving the job as finished.
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay) { [weak self] in self?.refreshVolumes() }
         }
+        let messages = phoneWatch.update(live: combined, finished: finished, slow: nowSlow, now: Date())
+        if !messages.isEmpty { PhoneCenter.shared.handle(messages, slowWarningOn: prefs.notifySlow) }
     }
 
     /// Reads Resolve's queue while Resolve is open. A few unanswered reads in a row, as when
@@ -1306,6 +1310,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             }
             menu.addItem(.separator())
         }
+        // The phones' master switch, for turning them quiet when back at the cart.
+        if !PhoneCenter.shared.phones.isEmpty {
+            let phone = menu.addItem(withTitle: "Send to Phone", action: #selector(toggleSendToPhone), keyEquivalent: "")
+            phone.target = self
+            phone.state = PhoneCenter.shared.sending ? .on : .off
+        }
         menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         menu.addItem(withTitle: "About DIT Monitor", action: #selector(showAbout), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit DIT Monitor", action: #selector(quit), keyEquivalent: "q").target = self
@@ -1315,6 +1325,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func clearFailedJobs() { store.clearFailedJobs() }
+
+    @objc private func toggleSendToPhone() { PhoneCenter.shared.sending.toggle() }
 
     private func item(for volume: VolumeStatus) -> NSMenuItem {
         let item = NSMenuItem(title: volume.name, action: #selector(reveal), keyEquivalent: "")

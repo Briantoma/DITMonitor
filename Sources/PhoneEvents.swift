@@ -1,0 +1,156 @@
+import Foundation
+
+/// What can be sent to a phone, each with its own switch in Settings.
+enum PhoneEvent: String, CaseIterable, Codable {
+    case allDone, failed, slow, stuck, eachFinished, resolveDone, resolveFailed
+
+    var label: String {
+        switch self {
+        case .allDone: return "All jobs done"
+        case .failed: return "A job fails or stops"
+        case .slow: return "Slow copy"
+        case .stuck: return "A job is stuck for 2 minutes"
+        case .eachFinished: return "Each job finished"
+        case .resolveDone: return "Resolve render done"
+        case .resolveFailed: return "Resolve render failed"
+        }
+    }
+
+    /// The noisy ones stay off until chosen: a day of offloads makes dozens of jobs.
+    static let standard: Set<PhoneEvent> = [.allDone, .failed, .slow, .stuck, .resolveFailed]
+}
+
+struct PhoneMessage: Equatable {
+    var event: PhoneEvent
+    var title: String
+    var body: String
+    var urgent = false
+    var created: Date
+
+    /// What the page's service worker shows. `sent` is added by the sender.
+    func payload(mac: String) -> [String: Any] {
+        ["title": "\(title)", "body": body, "mac": mac, "time": Int(created.timeIntervalSince1970), "tag": event.rawValue]
+    }
+}
+
+/// Turns what the island shows into messages for the phone: each job that ends, slow cards, jobs
+/// stuck for 2 minutes with nothing else moving, and a summary once everything is done. Jobs
+/// already over when DIT Monitor starts are not announced.
+final class PhoneWatch {
+    static let stuckAfter: TimeInterval = 120
+    /// Silverstack pauses a few seconds between an offload and its transcodes: "All jobs done"
+    /// waits for a minute with nothing running or queued.
+    static let idleAfter: TimeInterval = 60
+    static let namesShown = 5
+
+    private var started = false
+    private var seenEnded = Set<String>()
+    private var notifiedSlow = Set<String>()
+    private var stuck = Set<String>()
+    private var sessionStart: Date?
+    private var sessionEnded: [Job] = []
+    private var idleSince: Date?
+
+    func update(live: [Job], finished: [Job], slow: [SlowCard], now: Date) -> [PhoneMessage] {
+        var seen = Set<String>()
+        let all = (live + finished).filter { seen.insert($0.id).inserted }
+        let ended = all.filter { $0.state.isFinished }
+        guard started else {
+            started = true
+            seenEnded = Set(ended.map(\.id))
+            notifiedSlow = Set(slow.map(\.key))
+            return []
+        }
+        var messages: [PhoneMessage] = []
+        let busy = live.filter { !$0.state.isFinished }
+        if !busy.isEmpty, sessionStart == nil { sessionStart = busy.map(\.startedAt).min() ?? now }
+        for job in ended where seenEnded.insert(job.id).inserted {
+            if sessionStart == nil { sessionStart = job.startedAt }
+            sessionEnded.append(job)
+            if let message = endMessage(job, now: now) { messages.append(message) }
+        }
+        for card in slow where notifiedSlow.insert(card.key).inserted {
+            messages.append(PhoneMessage(event: .slow, title: "🐢 Slow copy: \(card.card)",
+                                         body: "\(Int(card.speed)) MB/s, under the \(Int(card.minimum)) MB/s minimum for \(card.group.label.lowercased())",
+                                         created: now))
+        }
+        let stuckNow = Set(busy.filter { Quiet.isStuck($0, among: busy, after: Self.stuckAfter, now: now) }.map(\.id))
+        for job in busy where stuckNow.contains(job.id) && !stuck.contains(job.id) {
+            messages.append(PhoneMessage(event: .stuck, title: "⚠️ No progress for 2 min",
+                                         body: "\(job.kindTag) \(job.lineTitle)", urgent: true, created: now))
+        }
+        stuck = stuckNow
+        if busy.isEmpty, sessionStart != nil {
+            let since = idleSince ?? now
+            idleSince = since
+            if now.timeIntervalSince(since) >= Self.idleAfter {
+                if let summary = Self.summary(sessionEnded, now: now) { messages.append(summary) }
+                sessionStart = nil
+                sessionEnded = []
+                idleSince = nil
+            }
+        } else {
+            idleSince = nil
+        }
+        return messages
+    }
+
+    private func endMessage(_ job: Job, now: Date) -> PhoneMessage? {
+        let took = job.endedAt.map { Format.duration($0.timeIntervalSince(job.startedAt)) }
+        if job.kind == "Resolve" {
+            if job.state == .succeeded {
+                let frames = job.info.map { "\($0.totalTasks) frames" }
+                return PhoneMessage(event: .resolveDone, title: "🎬 Render done: \(job.title)",
+                                    body: [frames, took].compactMap { $0 }.joined(separator: " · "), created: now)
+            }
+            return PhoneMessage(event: .resolveFailed, title: "\(job.state == .failed ? "❌ Render failed" : "⏹ Render stopped"): \(job.title)",
+                                body: job.workflow ?? "", urgent: true, created: now)
+        }
+        switch job.state {
+        case .succeeded:
+            let size = job.showsBytes ? job.info.map { Format.bytes($0.totalBytes) } : nil
+            return PhoneMessage(event: .eachFinished, title: "✅ \(job.kindTag) done: \(job.lineTitle)",
+                                body: [size, took].compactMap { $0 }.joined(separator: " · "), created: now)
+        case .failed:
+            return PhoneMessage(event: .failed, title: "❌ \(job.kindTag) failed: \(job.lineTitle)",
+                                body: job.lastError ?? "\(job.errors) error\(job.errors == 1 ? "" : "s")", urgent: true, created: now)
+        case .cancelled:
+            return PhoneMessage(event: .failed, title: "⏹ \(job.kindTag) stopped: \(job.lineTitle)",
+                                body: job.workflow ?? "", urgent: true, created: now)
+        default:
+            return nil
+        }
+    }
+
+    /// "✅ All jobs done" with the cards, their size, the Resolve renders and the time taken.
+    static func summary(_ jobs: [Job], now: Date) -> PhoneMessage? {
+        guard !jobs.isEmpty else { return nil }
+        let renders = jobs.filter { $0.kind == "Resolve" }
+        let silverstack = jobs.filter { $0.kind != "Resolve" }
+        let offloads = silverstack.filter { $0.kind == "Copy" }
+        // The cards copied; without an offload, the jobs themselves.
+        let cards = unique((offloads.isEmpty ? silverstack : offloads).map { $0.info?.title ?? $0.title })
+        let bytes = offloads.filter { $0.state == .succeeded }.compactMap { $0.info?.totalBytes }.reduce(0, +)
+        let failed = jobs.filter { $0.state == .failed || $0.state == .cancelled }.count
+        let start = jobs.map(\.startedAt).min() ?? now
+        let end = jobs.compactMap(\.endedAt).max() ?? now
+        var parts: [String] = []
+        if !cards.isEmpty { parts.append(names(cards)) }
+        if bytes > 0 { parts.append(Format.bytes(bytes)) }
+        if !renders.isEmpty { parts.append("Resolve: \(names(unique(renders.map(\.title))))") }
+        parts.append(Format.duration(end.timeIntervalSince(start)))
+        let title = failed == 0 ? "✅ All jobs done" : "⚠️ Jobs done · \(failed) failed or stopped"
+        return PhoneMessage(event: .allDone, title: title, body: parts.joined(separator: " · "), urgent: failed > 0, created: now)
+    }
+
+    /// "A001, A002, B001 +3 more".
+    static func names(_ list: [String]) -> String {
+        let shown = list.prefix(namesShown).joined(separator: ", ")
+        return list.count > namesShown ? "\(shown) +\(list.count - namesShown) more" : shown
+    }
+
+    private static func unique(_ list: [String]) -> [String] {
+        var seen = Set<String>()
+        return list.filter { seen.insert($0).inserted }
+    }
+}

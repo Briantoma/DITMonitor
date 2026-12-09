@@ -184,6 +184,11 @@ struct SettingsView: View {
     @AppStorage("settings.islandOpen") private var islandOpen = false
     @AppStorage("settings.slowCopyOpen") private var slowCopyOpen = false
     @AppStorage("settings.hiddenVolumesOpen") private var hiddenVolumesOpen = false
+    @AppStorage("settings.phoneOpen") private var phoneOpen = false
+    @ObservedObject var phone = PhoneCenter.shared
+    /// Kept here, not in a view of its own, so the hidden measuring copy of the form opens with it.
+    @State private var addingPhone = false
+    @State private var phoneProblem: String?
 
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
 
@@ -357,6 +362,7 @@ struct SettingsView: View {
                     .disabled(!prefs.showVolumes)
                 }
             }
+            phoneSection
             Section {
                 if let problem = updater.installProblem {
                     Text(problem).font(.caption).foregroundStyle(.red)
@@ -428,6 +434,107 @@ struct SettingsView: View {
     private static let help = ["percent": "Percentage done. Drag to move it.", "speed": "Copy, verify or render speed. Drag to move it.",
                                "remaining": "Time remaining. Drag to move it.", "jobs": "Number of jobs. Drag to move it.",
                                "wheel": "Progress wheel, always at the left end"]
+
+    private var phoneDetail: String? {
+        if phone.phones.isEmpty { return "Off" }
+        if phone.isPaused { return "Paused" }
+        return phone.phones.count == 1 ? "1 phone" : "\(phone.phones.count) phones"
+    }
+
+    /// Phones that get notifications, adding one through its QR code, and what is sent.
+    private var phoneSection: some View {
+        Section {
+            Fold(title: "Phone", open: $phoneOpen,
+                 info: "Notifications on your phone, sent by this Mac through the phone's own push service (Apple's for an iPhone), with no account and no app to install. On iPhone it needs iOS 16.4 or later and the page added to the Home Screen.",
+                 detail: phoneDetail)
+            if phoneOpen {
+                ForEach(phone.phones) { device in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(device.device)
+                            Text(device.unreachable ? "Not reachable – add it again" : "Added \(device.added.formatted(date: .abbreviated, time: .omitted))")
+                                .font(.caption).foregroundColor(device.unreachable ? .orange : .secondary)
+                        }
+                        Spacer()
+                        Button("Send Test") { phone.sendTest(to: device) }.disabled(device.unreachable)
+                        Button("Remove") { phone.remove(device) }
+                    }
+                }
+                if addingPhone {
+                    HStack(alignment: .top, spacing: 14) {
+                        if let code = phone.qrCode(size: 150) {
+                            Image(nsImage: code).interpolation(.none).resizable().frame(width: 150, height: 150)
+                                .padding(6).background(Color.white).cornerRadius(6)
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("1. Scan with the phone's camera.")
+                            Text("2. iPhone: tap Share › Add to Home Screen, then open DIT from the Home Screen.")
+                            Text("3. Tap Turn On Notifications, then Copy.")
+                            Text("4. Paste here:")
+                            HStack {
+                                Button("Paste from Phone") {
+                                    phoneProblem = phone.addFromClipboard()
+                                    if phoneProblem == nil { addingPhone = false }
+                                }
+                                Button("Cancel") {
+                                    addingPhone = false
+                                    phoneProblem = nil
+                                }
+                            }
+                        }
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Button("Add a Phone…") {
+                        addingPhone = true
+                        phoneProblem = nil
+                    }
+                }
+                if let phoneProblem { Text(phoneProblem).font(.caption).foregroundStyle(.red) }
+                Group {
+                    Toggle("Send to Phone", isOn: $phone.sending)
+                    HStack(spacing: 4) {
+                        Text("Only when I'm away from the Mac")
+                        InfoButton("Sends only after 5 minutes without the keyboard or mouse being used on this Mac, so nothing arrives while you are at the cart. Send to Phone in the menu bar menu turns everything off.")
+                        Spacer()
+                        RowSwitch(isOn: $phone.onlyWhenAway)
+                    }
+                    HStack {
+                        Text("Mac name")
+                        Spacer()
+                        TextField("", text: $phone.macName, prompt: Text(Host.current().localizedName ?? "Mac"))
+                            .multilineTextAlignment(.trailing).frame(width: 180)
+                    }
+                    Text("Send").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    ForEach(PhoneEvent.allCases, id: \.self) { event in
+                        Toggle(isOn: Binding(get: { phone.events.contains(event) },
+                                             set: { on in if on { phone.events.insert(event) } else { phone.events.remove(event) } })) {
+                            Text(event.label)
+                            if event == .slow && !prefs.notifySlow {
+                                Text("Turn on Slow copy warning first").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(event == .slow && !prefs.notifySlow)
+                    }
+                    if let status = phoneStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                }
+                .disabled(phone.phones.isEmpty)
+                // Outside the greyed part: a second Mac has no phones until it pastes the first one's setup.
+                HStack(spacing: 4) {
+                    Text("Another Mac")
+                    InfoButton("To have two Macs send to the same Home Screen icon: Copy Setup here, then Paste Setup on the other Mac. It takes this Mac's code and phones; phones added on the other Mac before are dropped. The setup is secret: whoever has it can send to your phones.")
+                    Spacer()
+                    Button("Copy Setup") { phone.copySetup() }.disabled(phone.phones.isEmpty)
+                    Button("Paste Setup") { phoneProblem = phone.pasteSetup() }
+                }
+            }
+        }
+    }
+
+    private var phoneStatus: String? {
+        if phone.waiting > 0 { return "\(phone.waiting) waiting to be sent (no internet?)" }
+        return phone.lastSent.map { "Last sent \($0.formatted(date: .omitted, time: .shortened))" }
+    }
 
     private func minimum(_ group: CardGroup) -> Binding<Double> {
         Binding(get: { prefs.rules.minimum[group] ?? 0 },
