@@ -14,6 +14,11 @@ final class PhoneCenter: ObservableObject {
     /// "Only when I'm away from the Mac": no keyboard or mouse for this long.
     static let awayAfter: TimeInterval = 300
     static let setupPrefix = "ditmonitor-setup:"
+    /// DIT Monitor's relay (Cloudflare): pairing mailboxes and live status, encrypted end to end.
+    static let standardRelay = "https://dit-monitor-relay.briantoma.workers.dev"
+    /// Live status: every minute while jobs run, sooner when a job starts, ends or fails.
+    static let liveEvery: TimeInterval = 60
+    static let liveSoonest: TimeInterval = 10
 
     private let defaults = UserDefaults.standard
 
@@ -26,10 +31,35 @@ final class PhoneCenter: ObservableObject {
     @Published var macName: String { didSet { defaults.set(macName, forKey: "phone.macName") } }
     @Published private(set) var lastSent: Date?
     @Published private(set) var waiting = 0
+    /// Live progress on the phone page, through the relay. Off until chosen.
+    @Published var live: Bool {
+        didSet {
+            defaults.set(live, forKey: "phone.live")
+            if !live { putLive(LiveStatus(mac: shownMacName, at: Int(Date().timeIntervalSince1970), off: true), force: true) }
+            lastShape = nil
+        }
+    }
+    /// Another relay's address; empty means DIT Monitor's own.
+    @Published var customRelay: String { didSet { defaults.set(customRelay, forKey: "phone.relay") } }
+    /// "Add a Phone" is open: the relay's mailbox is checked every 2 s for the phone.
+    @Published var adding = false {
+        didSet {
+            pairTimer?.invalidate()
+            pairTimer = nil
+            guard adding else { return }
+            let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.checkMailbox() }
+            RunLoop.main.add(timer, forMode: .common)
+            pairTimer = timer
+        }
+    }
 
     private var key: P256.Signing.PrivateKey
     private var outbox: [(message: PhoneMessage, phone: String, nextTry: Date)] = []
     private var timer: Timer?
+    private var pairTimer: Timer?
+    private var checkingMailbox = false
+    private var lastLivePut = Date.distantPast
+    private var lastShape: String?
 
     private init() {
         // The key lives with the phone list: either is useless without the other.
@@ -45,7 +75,25 @@ final class PhoneCenter: ObservableObject {
         onlyWhenAway = defaults.bool(forKey: "phone.onlyWhenAway")
         events = (defaults.stringArray(forKey: "phone.events")).map { Set($0.compactMap(PhoneEvent.init)) } ?? PhoneEvent.standard
         macName = defaults.string(forKey: "phone.macName") ?? ""
+        live = defaults.bool(forKey: "phone.live")
+        customRelay = defaults.string(forKey: "phone.relay") ?? ""
     }
+
+    var relay: String {
+        let custom = customRelay.trimmingCharacters(in: .whitespaces)
+        return (custom.isEmpty ? Self.standardRelay : custom).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    /// The live channel, its key and the write key only this Mac has, made the first time.
+    private func secret(_ name: String, bytes: Int) -> String {
+        if let saved = defaults.string(forKey: name) { return saved }
+        let made = Base64URL.encode(WebPush.randomBytes(bytes))
+        defaults.set(made, forKey: name)
+        return made
+    }
+    private var liveChannel: String { secret("phone.liveChannel", bytes: 18) }
+    private var liveKey: String { secret("phone.liveKey", bytes: 16) }
+    private var liveWriteKey: String { secret("phone.liveWriteKey", bytes: 24) }
 
     var publicKey: String { WebPush.publicKey(of: key) }
     var shownMacName: String { macName.isEmpty ? (Host.current().localizedName ?? "Mac") : macName }
@@ -56,6 +104,7 @@ final class PhoneCenter: ObservableObject {
     var pageURL: URL {
         var parts = URLComponents(string: Self.page)!
         parts.queryItems = [URLQueryItem(name: "k", value: publicKey)]
+        if !customRelay.trimmingCharacters(in: .whitespaces).isEmpty { parts.queryItems?.append(URLQueryItem(name: "r", value: relay)) }
         parts.percentEncodedFragment = "n=" + (shownMacName.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
         return parts.url!
     }
@@ -85,9 +134,35 @@ final class PhoneCenter: ObservableObject {
         guard let phone = Phone.parse(text, expectedKey: publicKey) else {
             return "That isn't what the DIT Monitor page copies. Tap Copy on the phone, then paste again."
         }
+        add(phone)
+        return nil
+    }
+
+    /// Adds a phone and tells it so, with the keys its page needs for live progress.
+    private func add(_ phone: Phone) {
         phones.removeAll { $0.endpoint == phone.endpoint }
         phones.append(phone)
-        return nil
+        adding = false
+        queue(PhoneMessage(event: .allDone, title: "✅ Phone added",
+                           body: "Notifications from \(shownMacName) will arrive here.", created: Date()), to: [phone])
+    }
+
+    /// The phone page left its push address in this Mac's mailbox on the relay.
+    private func checkMailbox() {
+        guard !checkingMailbox, let url = URL(string: "\(relay)/pair/\(RelayBox.mailbox(for: key.publicKey.x963Representation))") else { return }
+        checkingMailbox = true
+        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 10)) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checkingMailbox = false
+                guard self.adding, (response as? HTTPURLResponse)?.statusCode == 200,
+                      let box = data.flatMap({ String(data: $0, encoding: .utf8) }),
+                      let agreement = try? P256.KeyAgreement.PrivateKey(rawRepresentation: self.key.rawRepresentation),
+                      let text = RelayBox.openPair(box, with: agreement),
+                      let phone = Phone.parse(text, expectedKey: self.publicKey) else { return }
+                self.add(phone)
+            }
+        }.resume()
     }
 
     func remove(_ phone: Phone) {
@@ -153,6 +228,8 @@ final class PhoneCenter: ObservableObject {
         let late = Date().timeIntervalSince(created) > 60
         let when = late ? " · \(Self.clock.string(from: created))" : ""
         payload["body"] = message.body.isEmpty ? message.title + when : "\(message.title)\n\(message.body)\(when)"
+        // Every message carries where this Mac's live status is, so the page finds it even if it missed one.
+        payload["live"] = ["relay": relay, "channel": liveChannel, "key": liveKey, "mac": shownMacName]
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let request = try? WebPush.request(to: phone, payload: data, key: key, urgent: message.urgent) else { return }
         URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
@@ -220,5 +297,32 @@ final class PhoneCenter: ObservableObject {
         }
         for phone in list where !phones.contains(where: { $0.endpoint == phone.endpoint }) { phones.append(phone) }
         return nil
+    }
+}
+
+extension PhoneCenter {
+    /// The live status, sent every minute while jobs run, within 10 s when a job starts, waits,
+    /// ends or fails, and once more when everything is done.
+    func update(_ status: LiveStatus, busy: Bool) {
+        guard live, !phones.isEmpty else { return }
+        let changed = status.shape != lastShape
+        let since = Date().timeIntervalSince(lastLivePut)
+        guard (changed && since >= Self.liveSoonest) || (busy && since >= Self.liveEvery) else { return }
+        lastShape = status.shape
+        putLive(status, force: false)
+    }
+
+    fileprivate func putLive(_ status: LiveStatus, force: Bool) {
+        guard force || live, let url = URL(string: "\(relay)/live/\(liveChannel)"),
+              let json = try? JSONEncoder().encode(status),
+              let key = Base64URL.decode(liveKey), let sealed = try? RelayBox.sealLive(json, key: key) else { return }
+        lastLivePut = Date()
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.httpMethod = "PUT"
+        request.setValue(liveWriteKey, forHTTPHeaderField: "x-write-key")
+        request.setValue("text/plain", forHTTPHeaderField: "content-type")
+        request.httpBody = Data(sealed.utf8)
+        // A failed update is simply replaced by the next one.
+        URLSession.shared.dataTask(with: request).resume()
     }
 }

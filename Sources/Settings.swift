@@ -186,8 +186,6 @@ struct SettingsView: View {
     @AppStorage("settings.hiddenVolumesOpen") private var hiddenVolumesOpen = false
     @AppStorage("settings.phoneOpen") private var phoneOpen = false
     @ObservedObject var phone = PhoneCenter.shared
-    /// Kept here, not in a view of its own, so the hidden measuring copy of the form opens with it.
-    @State private var addingPhone = false
     @State private var phoneProblem: String?
 
     private var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
@@ -460,7 +458,7 @@ struct SettingsView: View {
                         Button("Remove") { phone.remove(device) }
                     }
                 }
-                if addingPhone {
+                if phone.adding {
                     HStack(alignment: .top, spacing: 14) {
                         if let code = phone.qrCode(size: 150) {
                             Image(nsImage: code).interpolation(.none).resizable().frame(width: 150, height: 150)
@@ -469,15 +467,17 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("1. Scan with the phone's camera.")
                             Text("2. iPhone: tap Share › Add to Home Screen, then open DIT from the Home Screen.")
-                            Text("3. Tap Turn On Notifications, then Copy.")
-                            Text("4. Paste here:")
+                            Text("3. Tap Turn On Notifications. The phone appears here by itself.")
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Waiting for the phone…").foregroundStyle(.secondary)
+                            }
+                            Text("Without internet: tap Copy on the phone, then Paste from Phone.")
+                                .font(.caption).foregroundStyle(.secondary)
                             HStack {
-                                Button("Paste from Phone") {
-                                    phoneProblem = phone.addFromClipboard()
-                                    if phoneProblem == nil { addingPhone = false }
-                                }
+                                Button("Paste from Phone") { phoneProblem = phone.addFromClipboard() }
                                 Button("Cancel") {
-                                    addingPhone = false
+                                    phone.adding = false
                                     phoneProblem = nil
                                 }
                             }
@@ -486,7 +486,7 @@ struct SettingsView: View {
                     }
                 } else {
                     Button("Add a Phone…") {
-                        addingPhone = true
+                        phone.adding = true
                         phoneProblem = nil
                     }
                 }
@@ -517,6 +517,18 @@ struct SettingsView: View {
                         .disabled(event == .slow && !prefs.notifySlow)
                     }
                     if let status = phoneStatus { Text(status).font(.caption).foregroundStyle(.secondary) }
+                    HStack(spacing: 4) {
+                        Text("Live progress on the phone page")
+                        InfoButton("The phone page shows the jobs as the island does, updated every minute while they run and within seconds when one starts, ends or fails. It goes through DIT Monitor's relay on Cloudflare, encrypted on this Mac so only your phones can read it. Adding a phone also uses the relay.")
+                        Spacer()
+                        RowSwitch(isOn: $phone.live)
+                    }
+                    HStack {
+                        Text("Relay")
+                        Spacer()
+                        TextField("", text: $phone.customRelay, prompt: Text("DIT Monitor's own"))
+                            .multilineTextAlignment(.trailing).frame(width: 220)
+                    }
                 }
                 .disabled(phone.phones.isEmpty)
                 // Outside the greyed part: a second Mac has no phones until it pastes the first one's setup.

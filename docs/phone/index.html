@@ -45,6 +45,21 @@
     background: #000; color: #aaa; font: 12px ui-monospace, Menlo, monospace; padding: 8px; resize: none;
   }
   .hidden { display: none; }
+  .live h2 { font-size: 15px; margin: 0 0 2px; }
+  .updated { color: #888; font-size: 13px; margin-bottom: 12px; }
+  .updated.stale { color: #ff9f0a; }
+  .row { padding: 9px 0; border-top: 1px solid #2c2c2e; }
+  .row:first-of-type { border-top: 0; }
+  .line { display: flex; gap: 8px; align-items: baseline; }
+  .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-size: 15px; }
+  .kind { color: #888; font-size: 13px; }
+  .figures { color: #bbb; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bar { height: 4px; background: #333; border-radius: 2px; margin: 7px 0 4px; overflow: hidden; }
+  .bar div { height: 100%; background: #0a84ff; border-radius: 2px; }
+  .failed { color: #ff453a; }
+  .waiting { color: #888; }
+  .section { color: #888; font-size: 12px; font-weight: 600; text-transform: uppercase; margin: 14px 0 2px; }
+  .sent { color: #30d158; font-size: 15px; margin-top: 10px; }
   .small { color: #888; font-size: 14px; }
 </style>
 </head>
@@ -84,15 +99,21 @@
     <p class="problem hidden" id="denied">Notifications are turned off for DIT in the phone's Settings › Notifications.</p>
   </section>
 
+  <!-- Live progress, once a Mac has sent its live keys with a notification. -->
+  <div id="live"></div>
+
   <section class="card hidden" id="on">
     <p class="ok">Notifications are on.</p>
-    <p>Tap <b>Copy</b>, then on the Mac choose <b>Paste from Phone</b> in Settings › Phone.</p>
-    <button class="primary" id="copy-button">Copy</button>
+    <p class="small" id="pairing-help">With Settings › Phone › Add a Phone open on the Mac, the Mac adds this phone by itself.</p>
+    <button class="primary" id="send-button">Send to Mac</button>
+    <p class="sent hidden" id="sent"></p>
+    <button class="secondary" id="copy-button">Copy</button>
+    <p class="small">Without internet on the Mac: tap Copy, then choose Paste from Phone on the Mac.</p>
     <textarea id="code" readonly></textarea>
     <button class="quiet" id="turn-off-button">Turn Off Notifications</button>
   </section>
 
-  <p class="small">Messages are sent by your Mac, encrypted, straight to your phone's push service. Nothing passes through this site.</p>
+  <p class="small">Notifications go from your Mac straight to your phone's push service. Adding a phone and live progress go through DIT Monitor's relay, encrypted so that only your Mac and your phones can read them.</p>
 </main>
 
 <script>
@@ -102,6 +123,7 @@ const query = new URLSearchParams(location.search);
 // The Mac's name sits after "#", which is never sent to the server.
 const hash = new URLSearchParams(location.hash.slice(1));
 const key = query.get("k");
+const RELAY = (query.get("r") || "https://dit-monitor-relay.briantoma.workers.dev").replace(/\/+$/, "");
 const mac = hash.get("n");
 
 if (mac) {
@@ -152,6 +174,155 @@ function showSubscription(subscription) {
   show("on");
 }
 
+function join(...parts) {
+  const all = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
+  let at = 0;
+  for (const part of parts) { all.set(new Uint8Array(part), at); at += part.byteLength; }
+  return all;
+}
+
+// Sealed to the Mac's public key (ECDH with a one-off key, HKDF-SHA256, AES-128-GCM): only that
+// Mac can open it, so the relay can't read it and no secret needs to be in the page address.
+async function sealToMac(text) {
+  const macKey = await crypto.subtle.importKey("raw", fromBase64URL(key), { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const oneOff = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: macKey }, oneOff.privateKey, 256);
+  const material = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+  const aes = await crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: new TextEncoder().encode("DIT Monitor pair") },
+    material, { name: "AES-GCM", length: 128 }, false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, aes, new TextEncoder().encode(text));
+  return toBase64URL(join(await crypto.subtle.exportKey("raw", oneOff.publicKey), iv, sealed));
+}
+
+// The Mac's mailbox on the relay is named after its public key.
+async function mailbox() {
+  return toBase64URL(await crypto.subtle.digest("SHA-256", fromBase64URL(key)));
+}
+
+async function sendToMac() {
+  $("sent").classList.remove("hidden", "problem");
+  $("sent").textContent = "Sending…";
+  try {
+    const response = await fetch(`${RELAY}/pair/${await mailbox()}`, {
+      method: "PUT", headers: { "content-type": "text/plain" }, body: await sealToMac($("code").value),
+    });
+    if (!response.ok) throw new Error("relay answered " + response.status);
+    $("sent").textContent = "Sent. The Mac adds this phone within a few seconds while Add a Phone is open.";
+  } catch (error) {
+    $("sent").classList.add("problem");
+    $("sent").textContent = "Couldn't reach the relay (" + error.message + "). Use Copy instead.";
+  }
+}
+
+// Live status: the Mac's keys arrive with its notifications and the service worker keeps them.
+async function liveSources() {
+  if (!("caches" in window)) return [];
+  const cache = await caches.open("dit-live");
+  const sources = [];
+  for (const request of await cache.keys()) {
+    try { sources.push(await (await cache.match(request)).json()); } catch {}
+  }
+  return sources;
+}
+
+async function openLive(text, keyText) {
+  const data = fromBase64URL(text);
+  const aes = await crypto.subtle.importKey("raw", fromBase64URL(keyText), "AES-GCM", false, ["decrypt"]);
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: data.slice(0, 12) }, aes, data.slice(12));
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+const clock = seconds => new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function liveRow(row) {
+  const div = document.createElement("div");
+  div.className = "row";
+  const line = document.createElement("div");
+  line.className = "line";
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = row.title;
+  const kind = document.createElement("span");
+  kind.className = "kind";
+  kind.textContent = row.kind;
+  const figures = document.createElement("span");
+  figures.className = "figures";
+  if (row.state === "running") {
+    figures.textContent = [row.percent != null ? row.percent + "%" : null, row.speed, row.left].filter(Boolean).join(" · ");
+  } else if (row.state === "done") {
+    figures.textContent = "✓ " + (row.ended ? clock(row.ended) : "");
+  } else {
+    figures.textContent = row.state === "failed" ? "Failed" : row.state === "stopped" ? "Stopped" : "waiting";
+    figures.classList.add(row.state === "waiting" ? "waiting" : "failed");
+  }
+  line.append(name, kind);
+  if (row.state === "running") {
+    div.append(line);
+    const bar = document.createElement("div");
+    bar.className = "bar";
+    const fill = document.createElement("div");
+    fill.style.width = (row.percent || 0) + "%";
+    bar.append(fill);
+    div.append(bar, figures);
+  } else {
+    line.append(figures);
+    div.append(line);
+  }
+  return div;
+}
+
+async function refreshLive() {
+  const sources = await liveSources();
+  const sections = [];
+  for (const source of sources) {
+    const card = document.createElement("section");
+    card.className = "card live";
+    const title = document.createElement("h2");
+    title.textContent = source.mac;
+    const updated = document.createElement("div");
+    updated.className = "updated";
+    card.append(title, updated);
+    try {
+      const response = await fetch(`${source.relay}/live/${source.channel}`, { cache: "no-store" });
+      if (response.status === 404) {
+        updated.textContent = "No jobs since live progress was turned on.";
+      } else {
+        const status = await openLive(await response.text(), source.key);
+        if (status.off) {
+          updated.textContent = "Live progress is off on this Mac.";
+        } else {
+          const running = status.jobs.some(row => row.state === "running" || row.state === "waiting");
+          const stale = running && Date.now() / 1000 - status.at > 180;
+          updated.textContent = stale ? "Mac not reachable since " + clock(status.at) : "Updated " + clock(status.at);
+          updated.classList.toggle("stale", stale);
+          if (!status.jobs.length) updated.textContent += " · nothing running";
+          for (const row of status.jobs) card.append(liveRow(row));
+          if (status.done.length) {
+            const heading = document.createElement("div");
+            heading.className = "section";
+            heading.textContent = "Done today";
+            card.append(heading);
+            for (const row of status.done) card.append(liveRow(row));
+          }
+        }
+      }
+    } catch (error) {
+      updated.textContent = "Couldn't get live progress: " + error.message;
+      updated.classList.add("stale");
+    }
+    sections.push(card);
+  }
+  $("live").replaceChildren(...sections);
+}
+
+function followLive() {
+  refreshLive();
+  setInterval(() => { if (document.visibilityState === "visible") refreshLive(); }, 30000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") refreshLive(); });
+}
+
 async function turnOn() {
   $("denied").classList.add("hidden");
   const permission = await Notification.requestPermission();
@@ -171,6 +342,7 @@ async function turnOn() {
     subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromBase64URL(key) });
   }
   showSubscription(subscription);
+  sendToMac();
 }
 
 async function start() {
@@ -181,7 +353,10 @@ async function start() {
   const subscription = await reg.pushManager.getSubscription();
   const sameMac = subscription && subscription.options.applicationServerKey &&
     toBase64URL(subscription.options.applicationServerKey) === key;
-  if (sameMac && Notification.permission === "granted") return showSubscription(subscription);
+  if (sameMac && Notification.permission === "granted") {
+    showSubscription(subscription);
+    return followLive();
+  }
   show("turn-on");
 }
 
@@ -189,6 +364,8 @@ $("turn-on-button").addEventListener("click", () => turnOn().catch(error => {
   $("denied").textContent = "Couldn't turn notifications on: " + error.message;
   $("denied").classList.remove("hidden");
 }));
+
+$("send-button").addEventListener("click", sendToMac);
 
 $("copy-button").addEventListener("click", async () => {
   try {

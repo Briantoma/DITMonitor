@@ -613,4 +613,24 @@ var renderJob = job("resolve-1", "Resolve", .succeeded, start: 0, end: 600)
 renderJob.info?.title = "C007C001 + more"
 check(PhoneWatch.summary([a1Done, renderJob], now: second(700))?.body, "A001 · 100.0 GB · Resolve: C007C001 + more · 10m 0s", "renders named apart")
 
+// Through the relay: the phone's address sealed to the Mac's key, live status sealed for the phones.
+let pairMac = P256.KeyAgreement.PrivateKey()
+let pairBox = try! RelayBox.sealPair("{\"endpoint\":\"x\"}", to: pairMac.publicKey)
+check(RelayBox.openPair(pairBox, with: pairMac), "{\"endpoint\":\"x\"}", "the Mac opens the phone's box")
+check(RelayBox.openPair(pairBox, with: P256.KeyAgreement.PrivateKey()), nil, "another Mac can't")
+check(RelayBox.mailbox(for: Data(repeating: 1, count: 65)).count, 43, "mailbox named after the key")
+let liveKey = WebPush.randomBytes(16)
+let liveBox = try! RelayBox.sealLive(Data("status".utf8), key: liveKey)
+check(RelayBox.openLive(liveBox, key: liveKey), Data("status".utf8), "the page opens live status")
+check(RelayBox.openLive(liveBox, key: WebPush.randomBytes(16)), nil, "not without the key")
+var liveRunning = job("A001", "Copy", .running, start: 0, active: 50)
+liveRunning.active = ["a.MOV": 0.5]; liveRunning.info?.sizes = ["a.MOV": 100e9]
+let liveQueued = { var j = job("V1", "Verify", .running, start: 0); j.currentFile = nil; return j }()
+let status = LiveStatus.make(mac: "Mac Studio", jobs: [liveRunning, liveQueued], recent: [a1Done],
+                             readouts: ["A001": Readout(speed: "466.6 MB/s", remaining: "2m 0s")], now: second(500))
+check(status.jobs.map(\.state), ["running", "waiting"], "live rows")
+check(status.jobs.first?.percent, 50, "percentage")
+check(status.jobs.first?.speed, "466.6 MB/s", "speed")
+check(status.jobs.first?.left, "2m 0s", "time left")
+
 if failures == 0 { print("All tests passed") } else { exit(1) }

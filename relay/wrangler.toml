@@ -1,0 +1,17 @@
+# DIT Monitor's relay: pairing mailboxes and live status, both encrypted end to end.
+name = "dit-monitor-relay"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "PAIRS"
+class_name = "Pair"
+
+[[durable_objects.bindings]]
+name = "LIVE"
+class_name = "Live"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Pair", "Live"]

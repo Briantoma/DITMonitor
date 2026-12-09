@@ -154,3 +154,52 @@ final class PhoneWatch {
         return list.filter { seen.insert($0).inserted }
     }
 }
+
+/// What the phone page shows live: the island's rows, then today's finished jobs.
+struct LiveStatus: Codable, Equatable {
+    struct Row: Codable, Equatable {
+        var title: String
+        var kind: String
+        /// running, waiting, failed, stopped or done.
+        var state: String
+        var percent: Int?
+        var speed: String?
+        var left: String?
+        var ended: Int?
+    }
+
+    var v = 1
+    var mac: String
+    var at: Int
+    /// Live progress was switched off on the Mac: the page says so instead of old rows.
+    var off = false
+    var jobs: [Row] = []
+    var done: [Row] = []
+
+    static func make(mac: String, jobs: [Job], recent: [Job], readouts: [String: Readout], now: Date) -> LiveStatus {
+        func row(_ job: Job) -> Row {
+            let state: String
+            switch job.state {
+            case .succeeded: state = "done"
+            case .failed: state = "failed"
+            case .cancelled: state = "stopped"
+            default: state = job.isWaiting ? "waiting" : "running"
+            }
+            let running = state == "running"
+            return Row(title: job.lineTitle, kind: job.kindTag, state: state,
+                       percent: running ? job.fraction.map(Format.percent) : nil,
+                       speed: running ? job.shownSpeed(readouts[job.id]) : nil,
+                       left: running ? readouts[job.id]?.remaining : nil,
+                       ended: job.endedAt.map { Int($0.timeIntervalSince1970) })
+        }
+        let today = Calendar.current.startOfDay(for: now)
+        let finished = recent.filter { ($0.endedAt ?? $0.lastActivity) >= today }
+        return LiveStatus(mac: mac, at: Int(now.timeIntervalSince1970),
+                          jobs: jobs.filter { $0.state != .succeeded }.map(row),
+                          done: finished.prefix(20).map(row))
+    }
+
+    /// Changes worth sending at once rather than at the next minute: a job starting, waiting,
+    /// finishing or failing.
+    var shape: String { jobs.map { "\($0.title)|\($0.state)" }.joined(separator: ",") + "#" + String(done.count) }
+}

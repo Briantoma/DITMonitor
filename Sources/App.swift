@@ -260,6 +260,11 @@ final class Store: ObservableObject {
         }
         let messages = phoneWatch.update(live: combined, finished: finished, slow: nowSlow, now: Date())
         if !messages.isEmpty { PhoneCenter.shared.handle(messages, slowWarningOn: prefs.notifySlow) }
+        let phone = PhoneCenter.shared
+        if phone.live && !phone.phones.isEmpty {
+            phone.update(LiveStatus.make(mac: phone.shownMacName, jobs: combined, recent: recentJobs, readouts: readouts, now: Date()),
+                         busy: combined.contains { !$0.state.isFinished })
+        }
     }
 
     /// Reads Resolve's queue while Resolve is open. A few unanswered reads in a row, as when

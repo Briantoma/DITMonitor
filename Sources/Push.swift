@@ -115,3 +115,49 @@ enum WebPush {
         Data(HMAC<SHA256>.authenticationCode(for: data, using: SymmetricKey(data: key)))
     }
 }
+
+/// What travels through DIT Monitor's relay, encrypted so the relay can read none of it.
+enum RelayBox {
+    static let pairInfo = Data("DIT Monitor pair".utf8)
+
+    /// The mailbox a phone leaves its push address in for this Mac: named after the Mac's public
+    /// key, which the QR code already carries, so no secret has to travel in the page address.
+    static func mailbox(for publicKey: Data) -> String { Base64URL.encode(Data(SHA256.hash(data: publicKey))) }
+
+    /// The page encrypts to the Mac's key: a one-off key pair, ECDH, HKDF-SHA256, AES-128-GCM.
+    /// Box: the one-off public key (65 bytes), the nonce (12), then the sealed text and its tag.
+    static func openPair(_ text: String, with key: P256.KeyAgreement.PrivateKey) -> String? {
+        guard let data = Base64URL.decode(text.trimmingCharacters(in: .whitespacesAndNewlines)), data.count > 65 + 12 + 16,
+              let sender = try? P256.KeyAgreement.PublicKey(x963Representation: data.prefix(65)),
+              let shared = try? key.sharedSecretFromKeyAgreement(with: sender),
+              let box = try? AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: data.dropFirst(65).prefix(12)),
+                                                ciphertext: data.dropFirst(77).dropLast(16), tag: data.suffix(16)),
+              let plain = try? AES.GCM.open(box, using: pairKey(shared)) else { return nil }
+        return String(data: plain, encoding: .utf8)
+    }
+
+    /// The same as the page does, for tests.
+    static func sealPair(_ text: String, to publicKey: P256.KeyAgreement.PublicKey) throws -> String {
+        let oneOff = P256.KeyAgreement.PrivateKey()
+        let shared = try oneOff.sharedSecretFromKeyAgreement(with: publicKey)
+        let sealed = try AES.GCM.seal(Data(text.utf8), using: pairKey(shared))
+        return Base64URL.encode(oneOff.publicKey.x963Representation + Data(sealed.nonce) + sealed.ciphertext + sealed.tag)
+    }
+
+    private static func pairKey(_ shared: SharedSecret) -> SymmetricKey {
+        shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data(), sharedInfo: pairInfo, outputByteCount: 16)
+    }
+
+    /// Live status for the phone page: AES-128-GCM with the key the phones were given, nonce first.
+    static func sealLive(_ data: Data, key: Data) throws -> String {
+        let sealed = try AES.GCM.seal(data, using: SymmetricKey(data: key))
+        return Base64URL.encode(Data(sealed.nonce) + sealed.ciphertext + sealed.tag)
+    }
+
+    static func openLive(_ text: String, key: Data) -> Data? {
+        guard let data = Base64URL.decode(text), data.count > 28,
+              let box = try? AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: data.prefix(12)),
+                                                ciphertext: data.dropFirst(12).dropLast(16), tag: data.suffix(16)) else { return nil }
+        return try? AES.GCM.open(box, using: SymmetricKey(data: key))
+    }
+}
