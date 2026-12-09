@@ -744,7 +744,7 @@ struct IslandView: View {
                 }
                 HStack(spacing: 8) {
                     progressBar(job)
-                    detailText(job).frame(width: 150, alignment: .trailing)
+                    detailText(job).frame(width: 190, alignment: .trailing)
                 }
             }
             .frame(height: IslandMetrics.twoLineRowHeight)
@@ -795,9 +795,8 @@ struct IslandView: View {
         guard job.state == .running, let fraction = job.fraction else { return shortStatus(job) }
         if isWaitingForSlot(job) { return "\(Format.percent(fraction))% · waiting" }
         let readout = store.readouts[job.id]
-        // A render shows its FPS: Silverstack's for its transcodes, the measured one for Resolve.
-        let fps = job.isRender ? job.shownSpeed(readout) : nil
-        return ["\(Format.percent(fraction))%", fps, readout?.remaining].compactMap { $0 }.joined(separator: " · ")
+        // Each job's own speed; a render its FPS (Silverstack's for transcodes, measured for Resolve).
+        return ["\(Format.percent(fraction))%", job.shownSpeed(readout), readout?.remaining].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var expandedContent: some View {

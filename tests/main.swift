@@ -633,4 +633,21 @@ check(status.jobs.first?.percent, 50, "percentage")
 check(status.jobs.first?.speed, "466.6 MB/s", "speed")
 check(status.jobs.first?.left, "2m 0s", "time left")
 
+// Average speed, one message for a card's verifies, details for the phone page.
+var avgJob = job("AVG", "Copy", .succeeded, start: 0, end: 200); avgJob.workStarted = second(100)
+check(avgJob.averageSpeed, 1e9, "average from the first file to the end")
+let verifyWatch = PhoneWatch()
+_ = verifyWatch.update(live: [], finished: [], slow: [], now: second(0))
+func diskVerify(_ disk: String, _ state: JobState, end: Double? = nil) -> Job {
+    var j = job("V-\(disk)", "Verify", state, start: 0, end: end); j.info?.title = "A002"; j.info?.verified = ["A002", disk]; j.workStarted = second(100); return j
+}
+check(verifyWatch.update(live: [diskVerify("RAID", .succeeded, end: 300), diskVerify("SHUTTLE", .running)], finished: [], slow: [], now: second(300)).filter { $0.event == .eachFinished }, [],
+      "first disk's verify waits for the others")
+let verified = verifyWatch.update(live: [], finished: [diskVerify("RAID", .succeeded, end: 300), diskVerify("SHUTTLE", .succeeded, end: 400)], slow: [], now: second(400))
+check(verified.map(\.title), ["✅ Verify done: A002 → RAID, SHUTTLE"], "one message once the last verify is done")
+check(verified.first?.body, "100.0 GB · 5m 0s · avg 416.7 MB/s per disk", "size, time, average per disk")
+let detailRows = LiveStatus.details(avgJob)
+check(detailRows.first, ["Size", "100.0 GB"], "details start with the size")
+check(detailRows.contains(["Average speed", Format.speed(1e9)]), true, "details have the average")
+
 if failures == 0 { print("All tests passed") } else { exit(1) }

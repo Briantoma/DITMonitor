@@ -13,7 +13,7 @@
 
 const PAGE_ORIGINS = ["https://briantoma.github.io"];
 const ID = /^[A-Za-z0-9_-]{22,64}$/;
-const LIMITS = { pair: 4096, live: 16384 };
+const LIMITS = { pair: 4096, live: 32768 };
 const PAIR_KEEP_MS = 10 * 60 * 1000;
 const LIVE_KEEP_MS = 24 * 60 * 60 * 1000;
 const LIVE_EVERY_MS = 5000;

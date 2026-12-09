@@ -79,6 +79,8 @@ struct Job: Identifiable {
     var copyStarted: [String: Date] = [:]
     var copies: [(name: String, start: Date, end: Date)] = []
     var currentFile: String?
+    /// The job's first file: a verify starts with its copy but only reads once files are copied.
+    var workStarted: Date?
     /// How far a DaVinci Resolve render is, as Resolve reports it: it has no files to count.
     var renderedFraction: Double?
     var errors = 0
@@ -102,7 +104,7 @@ struct Job: Identifiable {
         return info?.title ?? workflow ?? kindLabel
     }
 
-    private var verifiedDisks: [String] { info.map { info in info.verified.filter { $0 != info.title } } ?? [] }
+    var verifiedDisks: [String] { info.map { info in info.verified.filter { $0 != info.title } } ?? [] }
 
     /// For a one-line row, which has no line underneath: a verify names the card as well as the
     /// disk it reads back, "A001_C001 → RAID_MASTER".
@@ -160,6 +162,14 @@ struct Job: Identifiable {
     var isWaiting: Bool { state == .running && currentFile == nil }
     /// A job under way takes two lines in the island and the menu: its names, then its progress.
     var showsProgressLine: Bool { !isWaiting && !state.isFinished }
+
+    /// What a finished job averaged, in bytes per second: its bytes from its first file to its end.
+    var averageSpeed: Double? {
+        guard showsBytes, let info, let end = endedAt else { return nil }
+        let bytes = info.totalBytes - info.alreadyDoneBytes
+        let seconds = end.timeIntervalSince(workStarted ?? startedAt)
+        return bytes > 0 && seconds >= 1 ? bytes / seconds : nil
+    }
 
     /// 0...1 across the whole job, or nil when the total is unknown. Stays nil rather than
     /// guessing: a wrong percentage on an offload is worse than none.
@@ -496,6 +506,7 @@ final class Tracker {
             jobs[index].lastError = Self.groups(Self.errorText, rest)?[1]
         default:
             jobs[index].currentFile = name
+            if jobs[index].workStarted == nil { jobs[index].workStarted = date }
             // Threads log independently, so a progress line can arrive after its file's FIN.
             if let percent = Self.groups(Self.progress, rest).flatMap({ Double($0[1]) }),
                !jobs[index].finishedNames.contains(name) {
@@ -631,6 +642,7 @@ struct PastJob: Codable, Equatable {
     var workflow, title: String?
     var state: String
     var started, ended: Date
+    var work: Date?
     var bytes: Double
     var tasks: Int
     var verified: [String]
@@ -640,7 +652,7 @@ struct PastJob: Codable, Equatable {
 
     init(_ job: Job) {
         id = job.id; url = job.url; kind = job.kind; workflow = job.workflow; title = job.info?.title
-        state = job.state.rawValue; started = job.startedAt; ended = job.endedAt ?? job.lastActivity
+        state = job.state.rawValue; started = job.startedAt; ended = job.endedAt ?? job.lastActivity; work = job.workStarted
         bytes = job.info?.totalBytes ?? 0; tasks = job.info?.totalTasks ?? 0; verified = job.info?.verified ?? []
     }
 
@@ -648,6 +660,7 @@ struct PastJob: Codable, Equatable {
         var job = Job(id: id, url: url, kind: kind, workflow: workflow, startedAt: started, lastActivity: ended)
         job.state = JobState(rawValue: state) ?? .succeeded
         job.endedAt = ended
+        job.workStarted = work
         if let title {
             job.info = JobInfo(title: title, totalBytes: bytes, totalTasks: tasks)
             job.info?.verified = verified

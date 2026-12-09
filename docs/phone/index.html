@@ -68,6 +68,13 @@
   .failed { color: #ff453a; }
   .waiting { color: #888; }
   .section { color: #888; font-size: 12px; font-weight: 600; text-transform: uppercase; margin: 14px 0 2px; }
+  .row.tappable { cursor: pointer; }
+  .row.tappable .figures::after { content: " ›"; color: #666; }
+  .row.open .figures::after { content: " ⌄"; }
+  .details { display: none; margin: 8px 0 2px; font-size: 13px; color: #bbb; }
+  .row.open .details { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; }
+  .details .label { color: #888; }
+  .details .value { text-align: right; overflow-wrap: anywhere; }
   .sent { color: #30d158; font-size: 15px; margin-top: 10px; }
   .small { color: #888; font-size: 14px; }
 </style>
@@ -284,8 +291,34 @@ function liveRow(row) {
     line.append(figures);
     div.append(line);
   }
+  // A finished row opens its details: when, how big, how long, how fast.
+  if (row.details) {
+    const details = document.createElement("div");
+    details.className = "details";
+    const pairs = [...row.details];
+    if (row.started) pairs.unshift(["Started", clock(row.started)]);
+    if (row.ended) pairs.splice(row.started ? 1 : 0, 0, ["Ended", clock(row.ended)]);
+    for (const [label, value] of pairs) {
+      const name = document.createElement("span");
+      name.className = "label";
+      name.textContent = label;
+      const text = document.createElement("span");
+      text.className = "value";
+      text.textContent = value;
+      details.append(name, text);
+    }
+    div.append(details);
+    div.classList.add("tappable");
+    if (openRows.has(row.key)) div.classList.add("open");
+    div.addEventListener("click", () => {
+      div.classList.toggle("open");
+      if (div.classList.contains("open")) openRows.add(row.key); else openRows.delete(row.key);
+    });
+  }
   return div;
 }
+// Rows left open stay open when the page refreshes every 30 s.
+const openRows = new Set();
 
 async function refreshLive() {
   const sources = await liveSources();
@@ -312,13 +345,13 @@ async function refreshLive() {
           updated.textContent = stale ? "Mac not reachable since " + clock(status.at) : "Updated " + clock(status.at);
           updated.classList.toggle("stale", stale);
           if (!status.jobs.length) updated.textContent += " · nothing running";
-          for (const row of status.jobs) card.append(liveRow(row));
+          for (const row of status.jobs) card.append(liveRow({ ...row, key: row.title + row.ended }));
           if (status.done.length) {
             const heading = document.createElement("div");
             heading.className = "section";
             heading.textContent = "Done today";
             card.append(heading);
-            for (const row of status.done) card.append(liveRow(row));
+            for (const row of status.done) card.append(liveRow({ ...row, key: row.title + row.ended }));
           }
         }
       }

@@ -26,5 +26,5 @@ check "says when"         "$(curl -s -D - -o /dev/null $L | grep -ic '^x-updated
 check "other writer"      "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'x-write-key: bbbbbbbbbbbbbbbbbbbbbbbb' --data 'evil' $L)" "403"
 check "too often"         "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'x-write-key: aaaaaaaaaaaaaaaaaaaaaaaa' --data 'status2' $L)" "429"
 check "page may read"     "$(curl -s -D - -o /dev/null -X OPTIONS -H 'Origin: https://briantoma.github.io' $L | grep -i '^access-control-allow-methods' | tr -d '\r' | cut -d' ' -f2)" "GET"
-check "live size cap"     "$(head -c 17000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'x-write-key: aaaaaaaaaaaaaaaaaaaaaaaa' --data-binary @- $L)" "413"
+check "live size cap"     "$(head -c 33000 /dev/zero | tr '\0' a | curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'x-write-key: aaaaaaaaaaaaaaaaaaaaaaaa' --data-binary @- $L)" "413"
 exit $fails

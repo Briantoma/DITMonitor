@@ -50,6 +50,9 @@ final class PhoneWatch {
     private var sessionStart: Date?
     private var sessionEnded: [Job] = []
     private var idleSince: Date?
+    /// Silverstack 9 verifies a card once per destination disk: the phone hears once, when the
+    /// card's last verify is over.
+    private var verifiesDone: [String: [Job]] = [:]
 
     func update(live: [Job], finished: [Job], slow: [SlowCard], now: Date) -> [PhoneMessage] {
         var seen = Set<String>()
@@ -67,7 +70,15 @@ final class PhoneWatch {
         for job in ended where seenEnded.insert(job.id).inserted {
             if sessionStart == nil { sessionStart = job.startedAt }
             sessionEnded.append(job)
-            if let message = endMessage(job, now: now) { messages.append(message) }
+            if job.state == .succeeded, job.kind == "Verify", let card = job.info?.title {
+                verifiesDone[card, default: []].append(job)
+            } else if let message = endMessage(job, now: now) {
+                messages.append(message)
+            }
+        }
+        for (card, done) in verifiesDone where !busy.contains(where: { $0.kind == "Verify" && $0.info?.title == card }) {
+            verifiesDone[card] = nil
+            messages.append(Self.verifiedMessage(card: card, jobs: done, now: now))
         }
         for card in slow where notifiedSlow.insert(card.key).inserted {
             messages.append(PhoneMessage(event: .slow, title: "🐢 Slow copy: \(card.card)",
@@ -109,8 +120,9 @@ final class PhoneWatch {
         switch job.state {
         case .succeeded:
             let size = job.showsBytes ? job.info.map { Format.bytes($0.totalBytes) } : nil
+            let average = job.averageSpeed.map { "avg " + Format.speed($0) }
             return PhoneMessage(event: .eachFinished, title: "✅ \(job.kindTag) done: \(job.lineTitle)",
-                                body: [size, took].compactMap { $0 }.joined(separator: " · "), created: now)
+                                body: [size, took, average].compactMap { $0 }.joined(separator: " · "), created: now)
         case .failed:
             return PhoneMessage(event: .failed, title: "❌ \(job.kindTag) failed: \(job.lineTitle)",
                                 body: job.lastError ?? "\(job.errors) error\(job.errors == 1 ? "" : "s")", urgent: true, created: now)
@@ -120,6 +132,22 @@ final class PhoneWatch {
         default:
             return nil
         }
+    }
+
+    /// "✅ Verify done: A001 → RAID, SHUTTLE", once all of a card's verifies are over: the size of
+    /// one copy, the time from the first to the last, and each disk's average read speed.
+    static func verifiedMessage(card: String, jobs: [Job], now: Date) -> PhoneMessage {
+        // Lab 8 checks every disk in one job; the card itself has none of its own.
+        var seen = Set<String>()
+        let disks = jobs.flatMap { $0.verifiedDisks.isEmpty ? ["card"] : $0.verifiedDisks }.filter { seen.insert($0).inserted }
+        let start = jobs.map { $0.workStarted ?? $0.startedAt }.min() ?? now
+        let end = jobs.compactMap(\.endedAt).max() ?? now
+        let size = jobs.first(where: \.showsBytes)?.info.map { Format.bytes($0.totalBytes) }
+        let speeds = jobs.compactMap(\.averageSpeed)
+        let average = speeds.isEmpty ? nil : "avg " + Format.speed(speeds.reduce(0, +) / Double(speeds.count)) + (jobs.count > 1 ? " per disk" : "")
+        return PhoneMessage(event: .eachFinished, title: "✅ Verify done: \(card) → \(disks.joined(separator: ", "))",
+                            body: [size, Format.duration(end.timeIntervalSince(start)), average].compactMap { $0 }.joined(separator: " · "),
+                            created: now)
     }
 
     /// "✅ All jobs done" with the cards, their size, the Resolve renders and the time taken.
@@ -166,6 +194,9 @@ struct LiveStatus: Codable, Equatable {
         var speed: String?
         var left: String?
         var ended: Int?
+        var started: Int?
+        /// Shown when a finished row is tapped: [label, value] pairs.
+        var details: [[String]]?
     }
 
     var v = 1
@@ -190,7 +221,9 @@ struct LiveStatus: Codable, Equatable {
                        percent: running ? job.fraction.map(Format.percent) : nil,
                        speed: running ? job.shownSpeed(readouts[job.id]) : nil,
                        left: running ? readouts[job.id]?.remaining : nil,
-                       ended: job.endedAt.map { Int($0.timeIntervalSince1970) })
+                       ended: job.endedAt.map { Int($0.timeIntervalSince1970) },
+                       started: running ? nil : Int(job.startedAt.timeIntervalSince1970),
+                       details: job.state.isFinished ? details(job) : nil)
         }
         let today = Calendar.current.startOfDay(for: now)
         let finished = recent.filter { ($0.endedAt ?? $0.lastActivity) >= today }
@@ -202,4 +235,27 @@ struct LiveStatus: Codable, Equatable {
     /// Changes worth sending at once rather than at the next minute: a job starting, waiting,
     /// finishing or failing.
     var shape: String { jobs.map { "\($0.title)|\($0.state)" }.joined(separator: ",") + "#" + String(done.count) }
+}
+
+extension LiveStatus {
+    /// What a finished job's row shows when tapped on the phone page.
+    static func details(_ job: Job) -> [[String]] {
+        var lines: [[String]] = []
+        if let card = job.info?.title, job.kind == "Verify" {
+            lines.append(["Card", card])
+            if let disk = job.verifyDisk { lines.append(["Disk", disk]) }
+        }
+        if let info = job.info {
+            if job.showsBytes { lines.append(["Size", Format.bytes(info.totalBytes)]) }
+            if info.totalTasks > 0 {
+                lines.append([job.isRender ? (job.kind == "Resolve" ? "Frames" : "Clips") : "Files", String(info.totalTasks)])
+            }
+        }
+        if let end = job.endedAt { lines.append(["Took", Format.duration(end.timeIntervalSince(job.workStarted ?? job.startedAt))]) }
+        if let average = job.averageSpeed { lines.append(["Average speed", Format.speed(average)]) }
+        if job.errors > 0 { lines.append(["Errors", String(job.errors)]) }
+        if let error = job.lastError { lines.append(["Last error", error]) }
+        if let workflow = job.workflow, job.kind == "Resolve" || job.state != .succeeded { lines.append(["Note", workflow]) }
+        return lines
+    }
 }
