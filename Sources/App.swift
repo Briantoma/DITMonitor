@@ -421,8 +421,8 @@ struct IslandMetrics {
     }
 
     /// The open island's full height for what the store holds, and how much of it is past jobs.
-    func expanded(_ store: Store) -> (height: CGFloat, lists: CGFloat) {
-        let listed = store.listed, hovering = store.isHovering
+    func expanded(_ store: Store, hovering: Bool? = nil) -> (height: CGFloat, lists: CGFloat) {
+        let listed = store.listed, hovering = hovering ?? store.isHovering
         let recent = hovering ? store.recent.count : 0
         let height = Self.expandedHeight(compact: listed.compact.count,
                                          twoLine: listed.compact.filter(\.showsProgressLine).count, more: listed.more > 0, failed: !store.failed.isEmpty,
@@ -533,8 +533,10 @@ struct IslandView: View {
 
     private var island: some View {
         VStack(spacing: 0) {
-            Group {
-                if expanded { expandedContent } else { collapsedContent }
+            // The closed island's row stays at the top when it opens, so its figures never go away.
+            VStack(spacing: 0) {
+                collapsedContent
+                if expanded { expandedContent.transition(.opacity) }
             }
             .opacity(store.islandContent)
             .frame(width: expanded ? metrics.expandedWidth
@@ -574,14 +576,18 @@ struct IslandView: View {
     @ViewBuilder private var collapsedContent: some View {
         if let job = store.primary ?? store.lastPrimary {
             let texts = notchTexts(job), color = job.state == .running ? Color.white : tint(job)
+            // Closed, the sides hug the notch; open, they move out to the island's edges.
             HStack(spacing: 0) {
                 NotchSide(items: metrics.left, texts: texts, color: color, leading: true) { ring(job, size: 20) }
                     .frame(width: metrics.leftWidth, alignment: .leading)
-                Color.clear.frame(width: metrics.gap)
+                Spacer(minLength: metrics.gap)
                 NotchSide(items: metrics.right, texts: texts, color: color, leading: false) { ring(job, size: 20) }
                     .frame(width: metrics.rightWidth, alignment: .trailing)
             }
+            .padding(.horizontal, expanded ? 6 : 0)
             .frame(height: metrics.height)
+        } else {
+            Color.clear.frame(height: metrics.height)
         }
     }
 
@@ -734,7 +740,7 @@ struct IslandView: View {
                 controls
             }
         }
-        .padding(.top, metrics.height + 8)
+        .padding(.top, 8)
         .padding(.bottom, 12)
         .padding(.horizontal, 18)
     }
@@ -953,7 +959,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if !pointer { hoverSince = nil } else if hoverSince == nil { hoverSince = Date() }
         // Opening waits until the pointer has rested there for the delay set in Settings; closing doesn't.
         let inside = pointer && (store.isHovering || Date().timeIntervalSince(hoverSince ?? Date()) >= prefs.hoverDelay)
-        if inside != store.isHovering { store.isHovering = inside }
+        guard inside != store.isHovering else { return }
+        if inside { beginHover() } else { store.isHovering = false }
+    }
+
+    /// Opening: the window takes its open size first and the closed island is laid out again in
+    /// it, centred, before it opens. Otherwise SwiftUI grows it from where it sat in the narrow
+    /// window, its left edge, and the right side snaps in before growing back out.
+    func beginHover() {
+        sizePanel(expanded: true, hovering: true)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.hoverSince != nil || self.probing else { return }
+            self.store.isHovering = true
+        }
     }
 
     private var notchFrame: NSRect {
@@ -975,11 +995,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         guard prefs.showIsland, !jobs.isEmpty || store.isHovering else { return fadeIsland(in: false) }
         let expanded = store.isHovering || jobs.contains { $0.state == .failed }
-        let size = expanded
-            ? NSSize(width: metrics.expandedWidth, height: min(metrics.expanded(store).height, metrics.maxHeight))
-            : NSSize(width: metrics.collapsedWidth, height: metrics.height)
-        let frame = topCentered(size)
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        sizePanel(expanded: expanded, hovering: store.isHovering)
         fadeIsland(in: true)
         // Hovering mid-reveal finishes it at once, so the opened island is never blank.
         if store.isHovering && (store.islandGrowth < 1 || store.islandContent < 1) {
@@ -990,6 +1006,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                 store.islandContent = 1
             }
         }
+    }
+
+    /// Closing: the window keeps its size until the island has finished shrinking inside it.
+    var probing = false
+    private var shrinkAt: Date?
+    private static let closeAnimation: TimeInterval = 0.45
+
+    private func sizePanel(expanded: Bool, hovering: Bool) {
+        let size = expanded
+            ? NSSize(width: metrics.expandedWidth, height: min(metrics.expanded(store, hovering: hovering).height, metrics.maxHeight))
+            : NSSize(width: metrics.collapsedWidth, height: metrics.height)
+        let frame = topCentered(size)
+        if expanded { shrinkAt = nil }
+        guard panel.frame != frame else { return }
+        let shrinking = frame.height < panel.frame.height || frame.width < panel.frame.width
+        if shrinking && !expanded && panel.isVisible {
+            let now = Date()
+            guard let at = shrinkAt else {
+                shrinkAt = now.addingTimeInterval(Self.closeAnimation)
+                DispatchQueue.main.asyncAfter(deadline: .now() + Self.closeAnimation + 0.02) { [weak self] in self?.layoutPanel() }
+                return
+            }
+            guard now >= at else { return }
+        }
+        shrinkAt = nil
+        panel.setFrame(frame, display: true)
     }
 
     private var islandShown = false
