@@ -252,7 +252,7 @@ check(MenuBarStatus.text(for: [waiting, working], options: [.percent], readouts:
 check(MenuBarStatus.text(for: [working, waiting], options: [.percent, .remaining, .jobCount], readouts: shown),
       "25% · 5m 0s · 2 jobs", "every readout")
 check(MenuBarStatus.text(for: [working], options: [.jobCount], readouts: shown), "1 job", "singular")
-check(MenuBarStatus.text(for: [working], options: [.percent, .speed], readouts: shown), "25% · 466.6 MB/s", "speed after percent")
+check(MenuBarStatus.text(for: [working], options: [.percent, .speed], readouts: shown), "25% · Copy 466.6 MB/s", "speed after percent, named")
 check(MenuBarStatus.text(for: [working], options: [.percent, .speed, .remaining], readouts: [:]), "25%", "no speed or time before 3 s")
 
 // Speed and time left: nothing for 3 s, then the last 3 s, then the last 20 s.
@@ -411,25 +411,26 @@ let c1 = running("c1", "Copy"), c2 = running("c2", "Copy"), v1 = running("v1", "
 var r1Speed = r1; r1Speed.speed = "48 fps"
 let rates = ["c1": Readout(speed: "300.0 MB/s", bytesPerSecond: 300e6), "c2": Readout(speed: "100.0 MB/s", bytesPerSecond: 100e6),
              "v1": Readout(speed: "1.50 GB/s", bytesPerSecond: 1.5e9)]
-check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .total), "400.0 MB/s", "total of two copies")
-check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .average), "200.0 MB/s", "average")
-check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .slowest), "100.0 MB/s", "slowest")
-check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .fastest), "300.0 MB/s", "fastest")
-check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .first), "300.0 MB/s", "first job only")
+check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .total), "Copy 400.0 MB/s", "total of two copies, named")
+check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .average), "Copy 200.0 MB/s", "average")
+check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .slowest), "Copy 100.0 MB/s", "slowest")
+check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .fastest), "Copy 300.0 MB/s", "fastest")
+check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: rates, mode: .first), "Copy 300.0 MB/s", "first job only")
 check(CombinedSpeed.text(for: [c1, c2, v1], following: c1, readouts: rates, mode: .total),
       "Copy 400.0 MB/s · Verify 1.50 GB/s", "copy and verify apart")
 check(CombinedSpeed.text(for: [c1, c2, v1], following: c1, readouts: rates, mode: .total, both: false), "400.0 MB/s",
       "only the followed kind where room is short")
 check(CombinedSpeed.text(for: [v1, c1], following: v1, readouts: rates, mode: .total, both: false), "1.50 GB/s", "verify followed")
 check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: ["c1": Readout(speed: "—", bytesPerSecond: 0)], mode: .total),
-      "—", "nothing moved")
+      "Copy —", "nothing moved")
 check(CombinedSpeed.text(for: [c1, c2], following: c1, readouts: [:], mode: .total), nil, "not measured yet")
 check(CombinedSpeed.text(for: [c1, v1], following: c1, readouts: ["v1": rates["v1"]!], mode: .total), "Verify 1.50 GB/s",
       "only the other kind measured yet")
 check(CombinedSpeed.text(for: [c1, v1], following: c1, readouts: ["v1": rates["v1"]!], mode: .total, both: false), nil,
       "the island waits for its own kind")
+check(CombinedSpeed.text(for: [v1], following: v1, readouts: rates, mode: .total), "Verify 1.50 GB/s", "a verify alone is named too")
 check(CombinedSpeed.text(for: [r1Speed, c1], following: r1Speed, readouts: rates, mode: .total), "48 fps", "a render keeps its FPS")
-check(MenuBarStatus.text(for: [c1, c2], options: [.speed], readouts: rates, speedMode: .total), "400.0 MB/s", "menu bar total")
+check(MenuBarStatus.text(for: [c1, c2], options: [.speed], readouts: rates, speedMode: .total), "Copy 400.0 MB/s", "menu bar total")
 // Time left: the longest of all running jobs, whichever one is followed.
 let lefts = ["c1": Readout(remaining: "1m 0s", secondsLeft: 60), "v1": Readout(remaining: "5m 0s", secondsLeft: 300),
              "c2": Readout(remaining: "—")]
@@ -438,7 +439,7 @@ check(LongestRemaining.text(for: [c1, c2, v1], following: c1, readouts: lefts), 
       "a job that doesn't move while others do is waiting for a slot")
 check(CombinedSpeed.text(for: [c1, c2], following: c1,
                          readouts: ["c1": Readout(speed: "300.0 MB/s", bytesPerSecond: 300e6), "c2": Readout(speed: "—", bytesPerSecond: 0)],
-                         mode: .slowest), "300.0 MB/s", "a job waiting for a slot isn't the slowest")
+                         mode: .slowest), "Copy 300.0 MB/s", "a job waiting for a slot isn't the slowest")
 
 // Quiet jobs: waiting for a slot while another moves, stuck only when nothing moves.
 var quietVerify = running("qv", "Verify"); quietVerify.lastActivity = second(0)

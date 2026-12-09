@@ -36,6 +36,7 @@ done
 lipo -create build/BackupMonitor-arm64 build/BackupMonitor-x86_64 -output "$APP/Contents/MacOS/BackupMonitor"
 cp Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns Resources/OzColor-*.png LICENSE "$APP/Contents/Resources/"
+cp relay/README.md "$APP/Contents/Resources/RelaySetup.md"
 # Signing identity: SIGN_ID if set, else a Developer ID Application certificate (needed for other
 # Macs, with notarization), else an Apple Development one, else ad hoc.
 SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | grep -m1 -o '"Developer ID Application: [^"]*"' | tr -d '"' || true)}"

@@ -19,6 +19,8 @@ final class PhoneCenter: ObservableObject {
     /// Live status: every minute while jobs run, sooner when a job starts, ends or fails.
     static let liveEvery: TimeInterval = 60
     static let liveSoonest: TimeInterval = 10
+    /// The relay failing this long gives one Mac notification, until it works again.
+    static let relayAlertAfter: TimeInterval = 120
 
     private let defaults = UserDefaults.standard
 
@@ -39,6 +41,10 @@ final class PhoneCenter: ObservableObject {
             lastShape = nil
         }
     }
+    /// Why the relay last failed, and since when; nil while it answers.
+    @Published private(set) var relayProblem: String?
+    @Published private(set) var relayDownSince: Date?
+    private var relayAlerted = false
     /// Another relay's address; empty means DIT Monitor's own.
     @Published var customRelay: String { didSet { defaults.set(customRelay, forKey: "phone.relay") } }
     /// "Add a Phone" is open: the relay's mailbox is checked every 2 s for the phone.
@@ -152,10 +158,12 @@ final class PhoneCenter: ObservableObject {
     private func checkMailbox() {
         guard !checkingMailbox, let url = URL(string: "\(relay)/pair/\(RelayBox.mailbox(for: key.publicKey.x963Representation))") else { return }
         checkingMailbox = true
-        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 10)) { [weak self] data, response, _ in
+        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 10)) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.checkingMailbox = false
+                // An empty mailbox (404) is the relay working.
+                self.relayAnswered(response, data: data, error: error, fine: [200, 404])
                 guard self.adding, (response as? HTTPURLResponse)?.statusCode == 200,
                       let box = data.flatMap({ String(data: $0, encoding: .utf8) }),
                       let agreement = try? P256.KeyAgreement.PrivateKey(rawRepresentation: self.key.rawRepresentation),
@@ -331,7 +339,50 @@ extension PhoneCenter {
         request.setValue(liveWriteKey, forHTTPHeaderField: "x-write-key")
         request.setValue("text/plain", forHTTPHeaderField: "content-type")
         request.httpBody = Data(sealed.utf8)
-        // A failed update is simply replaced by the next one.
-        URLSession.shared.dataTask(with: request).resume()
+        // A failed update is simply replaced by the next one, but the failure is shown in Settings.
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            DispatchQueue.main.async { self?.relayAnswered(response, data: data, error: error, fine: [204]) }
+        }.resume()
+    }
+}
+
+extension PhoneCenter {
+    /// Keeps track of whether the relay works. Notifications never use it, so only adding a
+    /// phone by itself and live progress stop when it doesn't.
+    fileprivate func relayAnswered(_ response: URLResponse?, data: Data?, error: Error?, fine: Set<Int>) {
+        let status = (response as? HTTPURLResponse)?.statusCode
+        let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let problem: String?
+        if let status, fine.contains(status) {
+            problem = nil
+        } else if status == 429 && body.hasPrefix("Too often") {
+            // The relay's own limit of one update per 5 s: it works.
+            problem = nil
+        } else if let status {
+            problem = Self.relayReason(status: status, body: body)
+        } else {
+            problem = error.map { _ in "No answer: no internet, or the relay is down" } ?? "No answer"
+        }
+        guard let problem else {
+            if relayProblem != nil { relayProblem = nil; relayDownSince = nil; relayAlerted = false }
+            return
+        }
+        relayProblem = problem
+        let since = relayDownSince ?? Date()
+        relayDownSince = since
+        if !relayAlerted, Date().timeIntervalSince(since) >= Self.relayAlertAfter {
+            relayAlerted = true
+            Notifier.post(id: "relay", title: "Phone relay not reachable",
+                          body: "\(problem). Notifications still reach your phones; live progress and adding a phone by itself are paused.")
+        }
+    }
+
+    static func relayReason(status: Int, body: String) -> String {
+        switch status {
+        case 429: return "Cloudflare's daily limit reached: back after midnight UTC"
+        case 401, 403: return "The relay refused this Mac (\(status))"
+        case 404: return "No relay at this address"
+        default: return "The relay answered \(status)"
+        }
     }
 }

@@ -292,21 +292,26 @@ enum SpeedMode: String, CaseIterable {
 /// Copy jobs and verify jobs are combined apart: a verify reading back a disk says nothing about
 /// how fast cards are being copied. Uploads count with the copies.
 enum CombinedSpeed {
-    /// "1.84 GB/s" while only one kind runs; "Copy 1.84 GB/s · Verify 3.20 GB/s" with both when
-    /// `both` is set, otherwise only the followed job's kind. A render keeps its own FPS.
+    /// With `both` (the menu bar), each speed is named by its kind, also when only one runs:
+    /// "Copy 1.84 GB/s", "Copy 1.84 GB/s · Verify 3.20 GB/s". Without (the closed island, short of
+    /// room), only the followed job's kind, unnamed: "1.84 GB/s". A render keeps its own FPS.
     static func text(for jobs: [Job], following job: Job, readouts: [String: Readout], mode: SpeedMode,
                      both: Bool = true) -> String? {
         let own = job.shownSpeed(readouts[job.id])
-        guard mode != .first, job.showsBytes else { return own }
+        guard job.showsBytes else { return own }
+        let isVerify = job.kind == "Verify"
+        let label = isVerify ? "Verify" : job.kind == "DailiesUpload" ? "Upload" : "Copy"
+        func named(_ speed: String?) -> String? { both ? speed.map { "\(label) \($0)" } : speed }
+        guard mode != .first else { return named(own) }
         let copy = combine(jobs.filter { $0.kind != "Verify" }, readouts, mode)
         let verify = combine(jobs.filter { $0.kind == "Verify" }, readouts, mode)
-        let isVerify = job.kind == "Verify", followed = isVerify ? verify : copy
+        let followed = isVerify ? verify : copy
         if both {
             if let copy, let verify { return "Copy \(copy) · Verify \(verify)" }
             // Only the other kind measured yet, as in a new job's first seconds: named, so it isn't taken for this one.
             if followed == nil, let other = isVerify ? copy : verify { return "\(isVerify ? "Copy" : "Verify") \(other)" }
         }
-        return followed ?? own
+        return named(followed ?? own)
     }
 
     /// nil until one of the jobs has been measured; "—" when none of them moved.

@@ -417,6 +417,7 @@ struct SettingsView: View {
 
     private var phoneDetail: String? {
         if phone.phones.isEmpty { return "Off" }
+        if phone.relayProblem != nil && phone.live { return "Relay not reachable" }
         if phone.isPaused { return "Paused" }
         return phone.phones.count == 1 ? "1 phone" : "\(phone.phones.count) phones"
     }
@@ -452,9 +453,14 @@ struct SettingsView: View {
                             Text("1. Scan with the phone's camera.")
                             Text("2. iPhone: tap Share › Add to Home Screen, then open DIT from the Home Screen.")
                             Text("3. Tap Turn On Notifications. The phone appears here by itself.")
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text("Waiting for the phone…").foregroundStyle(.secondary)
+                            if let problem = phone.relayProblem {
+                                Label("Relay not reachable (\(problem.prefix(1).lowercased() + problem.dropFirst())): use manual pairing below.",
+                                      systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            } else {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Waiting for the phone…").foregroundStyle(.secondary)
+                                }
                             }
                             Text("Manual pairing, without internet: on the phone tap Manual pairing › Copy, then paste the code here.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -520,25 +526,18 @@ struct SettingsView: View {
                 // has no phones until it pastes the first one's setup.
                 Fold(title: "Relay", open: $phoneRelayOpen,
                      info: "Adding a phone by itself and live progress go through a relay. Notifications don't.",
-                     detail: phone.customRelay.trimmingCharacters(in: .whitespaces).isEmpty ? "DIT Monitor's own" : "Your own")
+                     detail: phone.relayProblem != nil ? "Not reachable"
+                        : phone.customRelay.trimmingCharacters(in: .whitespaces).isEmpty ? "DIT Monitor's own" : "Your own")
                 if phoneRelayOpen {
-                    Text("The relay is a small Cloudflare Worker that passes on what this Mac and your phones leave for each other. Everything is encrypted before it leaves them: the relay can't read it. Notifications go straight from this Mac to the phones' push service and never use it.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text("Limits").font(.subheadline.weight(.semibold))
-                    Text("DIT Monitor's own relay runs on Cloudflare's free plan, shared by everyone who uses DIT Monitor: 100,000 requests a day. Past that it stops until midnight UTC: phones then need manual pairing, and the phone page stops updating. Notifications still arrive. A Mac with live progress on makes about 60 requests an hour while jobs run; an open phone page about 120.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text("Your own relay").font(.subheadline.weight(.semibold))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("1. Make a free account on cloudflare.com, and install Node.js from nodejs.org.")
-                        Text("2. On DIT Monitor's GitHub page, choose Code › Download ZIP, and open its relay folder.")
-                        Text("3. In Terminal, in that folder: npx wrangler login, then npx wrangler deploy.")
-                        Text("4. Paste the address it prints below, such as https://dit-monitor-relay.yourname.workers.dev.")
-                        Text("Phones already added switch to it with the next notification; the QR code carries it for new ones.")
-                            .foregroundStyle(.secondary)
+                    if let problem = phone.relayProblem {
+                        Label("\(problem)\(phone.relayDownSince.map { " · since \($0.formatted(date: .omitted, time: .shortened))" } ?? ""). Notifications still arrive; live progress and adding a phone by itself are paused.",
+                              systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     }
-                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text("A small Cloudflare Worker that passes on what this Mac and your phones leave for each other, encrypted so it can read none of it. DIT Monitor's own is shared by everyone, up to 100,000 requests a day; past that it stops until midnight UTC. You can set up your own for free in about 10 minutes.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
-                        Link("Relay on GitHub", destination: URL(string: "https://github.com/Briantoma/DITMonitor/tree/main/relay")!)
+                        Button("Setup Guide…") { RelayGuideWindow.show() }
                         Spacer()
                         TextField("", text: $phone.customRelay, prompt: Text("DIT Monitor's own"))
                             .multilineTextAlignment(.trailing).frame(width: 260)
