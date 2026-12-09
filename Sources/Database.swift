@@ -16,7 +16,6 @@ enum Testing {
 enum ProjectDatabase {
     private static let finishedStatus = 65
     private static let endedStatuses: Set<Int> = [65, 577, 578]
-    private static let projectsChecked = 3
 
     static func info(store: String, row: Int) -> JobInfo? {
         for path in projectPaths() {
@@ -28,74 +27,6 @@ enum ProjectDatabase {
         return nil
     }
 
-    /// Everything recorded for volumes with this name and size, across the recent projects.
-    /// Several cards can share both, so the caller still has to compare the actual files.
-    static func ingestRecord(label: String, capacity: Int64) -> IngestRecord? {
-        var record = IngestRecord()
-        var found = false
-        for path in projectPaths().prefix(projectsChecked) {
-            guard let database = open(path) else { continue }
-            defer { sqlite3_close(database) }
-            found = readIngest(database, label: label, capacity: capacity, into: &record) || found
-        }
-        return found ? record : nil
-    }
-
-    private static func readIngest(_ database: OpaquePointer, label: String, capacity: Int64,
-                                   into record: inout IngestRecord) -> Bool {
-        var statement: OpaquePointer?
-        defer { sqlite3_finalize(statement) }
-        let copies = """
-            select r.ZRELATIVEPATH, r.ZFILESIZE, j.ZSOURCEFOLDER, j.ZWORKFLOW
-            from ZACTIVITYTASK t
-            join \(resourceTable(database)) r on r.Z_PK = t.ZSOURCERESOURCE
-            join ZVOLUME v on v.Z_PK = r.ZVOLUME
-            join ZACTIVITYJOB j on j.Z_PK = t.ZJOB
-            where t.Z_ENT = (select Z_ENT from Z_PRIMARYKEY where Z_NAME = 'CopyTask')
-              and t.ZEXECUTIONSTATUS = ? and j.ZEXECUTIONSTATUS = ?
-              and v.ZLABEL = ? and v.ZTOTALCAPACITY = ?
-            """
-        guard sqlite3_prepare_v2(database, copies, -1, &statement, nil) == SQLITE_OK else { return false }
-        sqlite3_bind_int(statement, 1, Int32(finishedStatus))
-        sqlite3_bind_int(statement, 2, Int32(finishedStatus))
-        sqlite3_bind_text(statement, 3, label, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-        sqlite3_bind_int64(statement, 4, capacity)
-
-        var folders: Set<Int64> = []
-        var workflows: Set<Int64> = []
-        while sqlite3_step(statement) == SQLITE_ROW {
-            if let path = text(statement, 0) { record.copied[path] = sqlite3_column_double(statement, 1) }
-            if sqlite3_column_type(statement, 2) != SQLITE_NULL { folders.insert(sqlite3_column_int64(statement, 2)) }
-            if sqlite3_column_type(statement, 3) != SQLITE_NULL { workflows.insert(sqlite3_column_int64(statement, 3)) }
-        }
-        guard !folders.isEmpty || !workflows.isEmpty else { return !record.copied.isEmpty }
-        readRenders(database, folders: folders, workflows: workflows, into: &record)
-        return true
-    }
-
-    private static func readRenders(_ database: OpaquePointer, folders: Set<Int64>, workflows: Set<Int64>,
-                                    into record: inout IngestRecord) {
-        var statement: OpaquePointer?
-        defer { sqlite3_finalize(statement) }
-        func list(_ values: Set<Int64>) -> String { values.map(String.init).joined(separator: ",") }
-        let query = """
-            select t.ZNAME, t.ZEXECUTIONSTATUS, j.ZEXECUTIONSTATUS
-            from ZACTIVITYTASK t join ZACTIVITYJOB j on j.Z_PK = t.ZJOB
-            where t.Z_ENT = (select Z_ENT from Z_PRIMARYKEY where Z_NAME = 'RenderTask')
-              and (j.ZSOURCEFOLDER in (\(list(folders))) or j.ZWORKFLOW in (\(list(workflows))))
-            """
-        guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK else { return }
-        while sqlite3_step(statement) == SQLITE_ROW {
-            let task = Int(sqlite3_column_int(statement, 1)), job = Int(sqlite3_column_int(statement, 2))
-            if task == finishedStatus && job == finishedStatus, let name = text(statement, 0) {
-                record.rendered.insert(name)
-            } else if !endedStatuses.contains(job) {
-                record.renderPending = true
-            }
-        }
-    }
-
-    /// Most recently used project first, so the usual lookup opens a single file.
     private static func projectPaths() -> [String] {
         let files = FileManager.default
         let root = Testing.dataRoot ?? files.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Pomfort")

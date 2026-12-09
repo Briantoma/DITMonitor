@@ -176,30 +176,6 @@ check(Format.ago(720), "12m ago", "minutes ago")
 check(Format.ago(7200), "2h ago", "hours ago")
 check(Format.ago(172800), "2d ago", "days ago")
 
-// Volume ticks. A green tick has to mean every file on this card, exactly as it is now, was
-// copied by a successful job, because it reads as safe to format.
-func files(_ list: [(String, Double)]) -> AnySequence<(path: String, size: Double)> {
-    AnySequence(list.map { (path: $0.0, size: $0.1) })
-}
-var record = IngestRecord(copied: ["/CLIP/C0012.MP4": 100, "/CLIP/C0012M01.XML": 5, "/THMBNL/C0012T1-1##.JPG": 7])
-let card: [(String, Double)] = [("/CLIP/C0012.MP4", 100), ("/CLIP/C0012M01.XML", 5), ("/THMBNL/C0012T01.JPG", 7)]
-check(VolumeCheck.isIngested(record, files: files(card)), true, "every file copied")
-check(VolumeCheck.isIngested(record, files: files(card + [("/CLIP/C0013.MP4", 50)])), false, "new clip on the card")
-check(VolumeCheck.isIngested(record, files: files([("/CLIP/C0012.MP4", 99)] + card.dropFirst())), false, "same name, different size")
-check(VolumeCheck.isIngested(record, files: files([("/THMBNL/C0012T01.JPG", 8)] + card.dropLast())), false, "sequence size differs")
-check(VolumeCheck.isIngested(record, files: files([])), false, "an empty card has nothing to tick")
-check(VolumeCheck.isIngested(IngestRecord(copied: ["/A/C.MP4": 1]), files: files([("/B/C.MP4", 1)])), false, "same file in another folder")
-let run = IngestRecord(copied: ["/S/F2-3##.DNG": 30])
-check(VolumeCheck.isIngested(run, files: files([("/S/F02.DNG", 10), ("/S/F03.DNG", 20)])), true, "run of files adds up")
-
-let paths = card.map(\.0)
-check(VolumeCheck.isTranscoded(record, paths: paths), false, "nothing transcoded")
-record.rendered = ["C0012.MP4"]
-check(VolumeCheck.isTranscoded(record, paths: paths), true, "every clip transcoded")
-check(VolumeCheck.isTranscoded(record, paths: paths + ["/CLIP/C0013.MP4"]), false, "a clip was not transcoded")
-record.renderPending = true
-check(VolumeCheck.isTranscoded(record, paths: paths), false, "a transcode is still to run")
-
 // A reel's offload and transcode share a recent row, with a tick for each. Failures don't.
 func finishedJob(_ id: String, _ kind: String, _ state: JobState, _ title: String) -> Job {
     var job = Job(id: id, url: "", kind: kind, startedAt: Date(), lastActivity: Date())
@@ -218,12 +194,6 @@ check(rows[2].hasBlueTick, false, "a failed transcode earns no blue tick")
 check(rows[3].jobs.count, 1, "verify keeps its own row")
 rows = RecentRow.group([finishedJob("1", "Render", .succeeded, "K005")])
 check([rows[0].hasGreenTick, rows[0].hasBlueTick], [false, true], "transcode alone is blue only")
-
-// Hiding goes by disk UUID, so a second card with the same name stays listed.
-let cardOne = VolumeStatus(path: "/Volumes/Untitled", name: "Untitled", key: "UUID-1", freeBytes: 0, totalBytes: 0)
-let cardTwo = VolumeStatus(path: "/Volumes/Untitled 1", name: "Untitled", key: "UUID-2", freeBytes: 0, totalBytes: 0)
-check([cardOne, cardTwo].visible(hidden: ["UUID-1"]).map(\.path), ["/Volumes/Untitled 1"], "only the chosen card hides")
-check([cardOne, cardTwo].visible(hidden: []).count, 2, "nothing hidden")
 
 // Pausing, and leftovers from a crash found by the startup scan.
 tracker = Tracker()

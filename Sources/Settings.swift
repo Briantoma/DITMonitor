@@ -25,8 +25,6 @@ final class Preferences: ObservableObject {
     @Published var refreshInterval: Double { didSet { defaults.set(refreshInterval, forKey: "refreshInterval") } }
     /// The speed shown while several jobs move bytes at once.
     @Published var speedMode: SpeedMode { didSet { defaults.set(speedMode.rawValue, forKey: "speedMode") } }
-    /// Mounted volumes in the island and the menu.
-    @Published var showVolumes: Bool { didSet { defaults.set(showVolumes, forKey: "showVolumes") } }
     /// Two items per side of the closed island: on the left from the outer edge in, on the right from the notch out.
     @Published var notchLeft: [NotchItem] { didSet { defaults.set(notchLeft.map(\.rawValue).joined(separator: ","), forKey: "notchLeft") } }
     @Published var notchRight: [NotchItem] { didSet { defaults.set(notchRight.map(\.rawValue).joined(separator: ","), forKey: "notchRight") } }
@@ -59,7 +57,6 @@ final class Preferences: ObservableObject {
         menuBarFirst = defaults.string(forKey: "menuBarFirst").flatMap(MenuBarFirst.init) ?? .silverstack
         refreshInterval = defaults.object(forKey: "refreshInterval") as? Double ?? 5
         speedMode = SpeedMode(rawValue: defaults.string(forKey: "speedMode") ?? "") ?? .total
-        showVolumes = flag("showVolumes", true)
         showPastJobs = flag("showPastJobs", true)
         pastJobs = PastJobsShown(rawValue: defaults.string(forKey: "pastJobs") ?? "") ?? .last5
         hoverDelay = defaults.object(forKey: "hoverDelay") as? Double ?? 0
@@ -102,7 +99,6 @@ enum SettingsWindow {
             window.title = "DIT Monitor Settings"
             window.isReleasedWhenClosed = false
             let content = NSHostingController(rootView: SettingsView(store: store))
-            // Follows the volume list as cards are mounted and ejected.
             content.sizingOptions = .preferredContentSize
             window.contentViewController = content
             window.setContentSize(content.view.fittingSize)
@@ -183,7 +179,6 @@ struct SettingsView: View {
     @AppStorage("settings.menuBarOpen") private var menuBarOpen = false
     @AppStorage("settings.islandOpen") private var islandOpen = false
     @AppStorage("settings.slowCopyOpen") private var slowCopyOpen = false
-    @AppStorage("settings.hiddenVolumesOpen") private var hiddenVolumesOpen = false
     @AppStorage("settings.phoneOpen") private var phoneOpen = false
     @ObservedObject var phone = PhoneCenter.shared
     @State private var phoneProblem: String?
@@ -214,7 +209,6 @@ struct SettingsView: View {
             }
             .onAppear {
                 updater.checkIfStale()
-                store.refreshVolumes()
             }
     }
 
@@ -341,26 +335,6 @@ struct SettingsView: View {
                         }
                         .disabled(!prefs.notifySlow)
                     }
-                }
-            }
-            Section {
-                let hidden = store.volumes.filter { store.hiddenVolumes.contains($0.key) }.count
-                Fold(title: "Volumes", open: $hiddenVolumesOpen,
-                     info: "The mounted volumes in the island and the menu, with their free space and ticks for ingest and transcode. Below, switch on the ones to hide, such as master drives. Disk images are never shown.",
-                     detail: !prefs.showVolumes ? "Not shown" : hidden > 0 ? "\(hidden) hidden" : nil)
-                if hiddenVolumesOpen {
-                    Toggle("Show in the island and the menu", isOn: $prefs.showVolumes)
-                    Group {
-                        Text("Hide").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                        if store.volumes.isEmpty {
-                            Text("No volumes mounted").foregroundStyle(.secondary)
-                        }
-                        ForEach(store.volumes) { volume in
-                            Toggle(volume.name, isOn: Binding(get: { store.hiddenVolumes.contains(volume.key) },
-                                                              set: { _ in store.toggleHidden(volume) }))
-                        }
-                    }
-                    .disabled(!prefs.showVolumes)
                 }
             }
             phoneSection
@@ -603,7 +577,7 @@ struct Fold: View {
     let title: String
     @Binding var open: Bool
     let info: String
-    /// Grey text on the right, such as how many volumes are hidden.
+    /// Grey text on the right, such as how many phones there are.
     var detail: String? = nil
     /// A switch on the right that turns the whole section on or off.
     var isOn: Binding<Bool>? = nil

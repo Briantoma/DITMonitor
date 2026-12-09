@@ -12,16 +12,14 @@ Open the DMG and drag DIT Monitor to Applications. Apple Silicon and Intel, macO
   <img src="docs/island-closed.png" width="500" alt="Closed island: progress ring and speed left of the notch, percentage and time left on the right">
 </p>
 <p align="center">
-  <img src="docs/island.png" width="460" alt="Open island: two offloads and a verify running, a verify and a transcode waiting, mounted volumes">
+  <img src="docs/island.png" width="460" alt="Open island: two offloads and a verify running, a verify and a transcode waiting">
 </p>
 
 On a Mac with a notch, the island grows out of the notch while a job runs and stays hidden otherwise. Without a notch it sits at the top centre of the screen, with no gap in the middle. Each side shows up to two of: progress ring, percentage, time left, speed, number of jobs (chosen in Settings, with a preview).
 
-Hover it to open the job list. A running job takes two lines: card and kind (Copy, Verify, Transcode, Resolve), then a bar with its percentage and time left. Waiting and finished jobs take one line; a verify reads `CARD → DISK`. Up to 20 jobs, then "+N more". Below: recently completed jobs (today, this week, the last 5, 10 or 20, or none), mounted volumes, Settings and Quit. The island can wait until the pointer rests on it for 0.1 to 1 second before opening.
+Hover it to open the job list. A running job takes two lines: card and kind (Copy, Verify, Transcode, Resolve), then a bar with its percentage and time left. Waiting and finished jobs take one line; a verify reads `CARD → DISK`. Up to 20 jobs, then "+N more". Below: recently completed jobs (today, this week, the last 5, 10 or 20, or none), Settings and Quit. The island can wait until the pointer rests on it for 0.1 to 1 second before opening.
 
 Colours: orange when a card copies too slowly or a job stops moving, red for a failed job until Clear Failed Jobs, green when it is done.
-
-A green tick beside a volume means every file on it was copied by a successful Silverstack job, a blue tick that every clip has also been transcoded. Edit hides volumes such as master drives. Disk images are never listed.
 
 ## Menu bar
 
@@ -30,7 +28,7 @@ A green tick beside a volume means every file on it was copied by a successful S
 
 While a job runs the icon becomes a pill with the progress wheel and any of percentage, speed, time left and number of jobs, dragged into the order you want in Settings. It opens from a circle when a job starts and folds back when it ends: neutral while copying, orange when a card is slow or a job stops moving, red when a job fails (it keeps showing the running job's figures), green with "Done" for 2 seconds after the last job succeeds. If the notch or a full menu bar would hide it, it drops the number of jobs, then the wheel, the percentage and the speed.
 
-The menu lists the same jobs as the island, then Clear Failed Jobs when there are any, mounted volumes, Settings, About and Quit.
+The menu lists the same jobs as the island, then Clear Failed Jobs when there are any, Phone notifications, Settings, About and Quit.
 
 ## Speed and time left
 
@@ -57,11 +55,11 @@ A card's group comes from the entries in Settings, separated by commas: a single
 ## Settings
 
 <p align="center">
-  <img src="docs/settings.png" width="360" alt="Settings: general switches, Menu bar with pill preview, Island with notch preview, Slow copy warning, Volumes">
+  <img src="docs/settings.png" width="360" alt="Settings: general switches, Menu bar with pill preview, Island with notch preview, Slow copy warning">
   <img src="docs/about.png" width="260" alt="About DIT Monitor">
 </p>
 
-General switches (Open at Login, refresh interval, combined speed, past jobs, Resolve, notifications), then Menu bar, Island, Slow copy warning and Volumes, each folding shut and each with a live preview where it helps. The island and the menu bar icon can each be switched off; one always stays on. Settings opens on first launch, and whenever the app is opened again from Finder, which is the way back when the icon is hidden. Show Demo runs sample jobs to try it all without Silverstack.
+General switches (Open at Login, refresh interval, combined speed, past jobs, Resolve, notifications), then Menu bar, Island, Slow copy warning and Phone notifications, each folding shut and each with a live preview where it helps. The island and the menu bar icon can each be switched off; one always stays on. Settings opens on first launch, and whenever the app is opened again from Finder, which is the way back when the icon is hidden. Show Demo runs sample jobs to try it all without Silverstack.
 
 The app checks for a new release once a day. Install and Relaunch, in Settings or the menu, downloads it, checks that it is DIT Monitor, newer, signed by Oz Color and accepted by macOS, replaces the app and reopens it. Nothing is touched if any check fails.
 

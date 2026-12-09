@@ -3,7 +3,6 @@ import AppKit
 import ServiceManagement
 import Combine
 import UserNotifications
-import DiskArbitration
 
 @main
 enum Main {
@@ -26,63 +25,12 @@ final class LogSource {
     init(folder: URL) { follower = LogFollower(folder: folder) }
 }
 
-/// Lists mounted volumes and works out their ticks. Only volumes Silverstack has on record as
-/// a source are read, and only their file listing.
-enum VolumeScanner {
-    static func scan() -> [VolumeStatus] {
-        let keys: [URLResourceKey] = [.volumeNameKey, .volumeUUIDStringKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey]
-        let mounted = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
-        return mounted.filter { $0.path.hasPrefix("/Volumes/") && !isDiskImage($0) }.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
-            let total = values.volumeTotalCapacity ?? 0
-            let name = values.volumeName ?? url.lastPathComponent
-            var status = VolumeStatus(path: url.path, name: name, key: values.volumeUUIDString ?? name,
-                                      freeBytes: Double(values.volumeAvailableCapacity ?? 0), totalBytes: Double(total))
-            if let record = ProjectDatabase.ingestRecord(label: status.name, capacity: Int64(total)) {
-                let walk = AnySequence { files(in: url) }
-                status.ingested = VolumeCheck.isIngested(record, files: walk)
-                if status.ingested {
-                    status.transcoded = VolumeCheck.isTranscoded(record, paths: walk.map(\.path))
-                }
-            }
-            return status
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
-    private static let session = DASessionCreate(kCFAllocatorDefault)
-
-    /// Mounted DMGs, like an installer, are never cards or backup drives.
-    private static func isDiskImage(_ url: URL) -> Bool {
-        guard let session, let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, url as CFURL),
-              let description = DADiskCopyDescription(disk) as? [CFString: Any] else { return false }
-        return description[kDADiskDescriptionDeviceModelKey] as? String == "Disk Image"
-    }
-
-    private static func files(in volume: URL) -> AnyIterator<(path: String, size: Double)> {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
-        let walker = FileManager.default.enumerator(at: volume, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
-        let root = volume.resolvingSymlinksInPath().path
-        return AnyIterator {
-            while let file = walker?.nextObject() as? URL {
-                guard let values = try? file.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
-                let path = String(file.resolvingSymlinksInPath().path.dropFirst(root.count))
-                return (path, Double(values.fileSize ?? 0))
-            }
-            return nil
-        }
-    }
-}
-
 final class Store: ObservableObject {
     static let keepFinished: TimeInterval = 8
     static let silentAfter: TimeInterval = 20
-    static let settleDelay: TimeInterval = 5
 
     @Published var jobs: [Job] = [] { didSet { remember() } }
     @Published var recentJobs: [Job] = []
-    @Published var volumes: [VolumeStatus] = []
-    @Published var hiddenVolumes = Set(UserDefaults.standard.stringArray(forKey: "hiddenVolumes") ?? [])
-    @Published var isEditingVolumes = false
     @Published var demoJobs: [Job]? { didSet { remember() } }
     @Published var isHovering = false
     @Published var opensAtLogin = SMAppService.mainApp.status == .enabled
@@ -107,9 +55,6 @@ final class Store: ObservableObject {
     private var sources: [LogSource] = []
     private var timer: Timer?
     private let silverstackBundles = "com.pomfort.Silverstack"
-    private let scanQueue = DispatchQueue(label: "volume-scan")
-    private var isScanning = false
-    private var scanAgain = false
     private let speedWatch = SpeedWatch()
     /// DaVinci Resolve's render queue, listed with Silverstack's jobs.
     let resolve = ResolveQueue()
@@ -154,11 +99,6 @@ final class Store: ObservableObject {
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
         tick()
-        let workspace = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
-            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.refreshVolumes() }
-        }
-        refreshVolumes()
     }
 
     /// Looked for again while none is found, as Silverstack makes its log folder on first launch.
@@ -175,27 +115,6 @@ final class Store: ObservableObject {
     }
 
     func slowCard(_ job: Job) -> SlowCard? { slow.first { $0.jobID == job.id } }
-
-    /// Runs one scan at a time, off the main thread, as cards can be slow to read.
-    func refreshVolumes() {
-        guard !isScanning else {
-            scanAgain = true
-            return
-        }
-        isScanning = true
-        scanQueue.async { [weak self] in
-            let found = VolumeScanner.scan()
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.isScanning = false
-                if found != self.volumes { self.volumes = found }
-                if self.scanAgain {
-                    self.scanAgain = false
-                    self.refreshVolumes()
-                }
-            }
-        }
-    }
 
     private var silverstackIsRunning: Bool {
         if Testing.logRoot != nil { return true }
@@ -254,9 +173,6 @@ final class Store: ObservableObject {
             saved = PastJob.merge(finished.filter { ($0.endedAt ?? $0.lastActivity) > pastJobsCleared }, into: saved, now: Date())
             if let data = try? JSONEncoder().encode(saved) { UserDefaults.standard.set(data, forKey: "pastJobs.saved") }
             recentJobs = saved.map(\.job)
-            refreshVolumes()
-            // The log can get ahead of the database saving the job as finished.
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleDelay) { [weak self] in self?.refreshVolumes() }
         }
         let messages = phoneWatch.update(live: combined, finished: finished, slow: nowSlow, now: Date())
         if !messages.isEmpty { PhoneCenter.shared.handle(messages, slowWarningOn: prefs.notifySlow) }
@@ -347,15 +263,6 @@ final class Store: ObservableObject {
         saved = []
         UserDefaults.standard.removeObject(forKey: "pastJobs.saved")
         recentJobs = []
-    }
-
-    var visibleVolumes: [VolumeStatus] { volumes.visible(hidden: hiddenVolumes) }
-    /// Every volume while choosing what to hide, otherwise only the ones left showing.
-    var listedVolumes: [VolumeStatus] { isEditingVolumes ? volumes : visibleVolumes }
-
-    func toggleHidden(_ volume: VolumeStatus) {
-        if hiddenVolumes.remove(volume.key) == nil { hiddenVolumes.insert(volume.key) }
-        UserDefaults.standard.set(hiddenVolumes.sorted(), forKey: "hiddenVolumes")
     }
 
     func toggleLogin() {
@@ -474,7 +381,7 @@ struct IslandMetrics {
     var left: [NotchItem] = [.ring, .none]
     var right: [NotchItem] = [.percent, .none]
     var expandedWidth: CGFloat = 460
-    /// The open island never runs off the bottom of the screen: past jobs and volumes scroll instead.
+    /// The open island never runs off the bottom of the screen: past jobs scroll instead.
     var maxHeight: CGFloat = .greatestFiniteMagnitude
     /// Either side of the notch is as wide as the wider one, so the notch stays centred. Without a
     /// notch the two sides sit next to each other.
@@ -502,29 +409,27 @@ struct IslandMetrics {
         return 20 + shown.map(width(of:)).reduce(0, +) + itemSpacing * CGFloat(shown.count - 1)
     }
 
-    /// The open island's full height for what the store holds, and how much of it is past jobs and volumes.
+    /// The open island's full height for what the store holds, and how much of it is past jobs.
     func expanded(_ store: Store) -> (height: CGFloat, lists: CGFloat) {
         let listed = store.listed, hovering = store.isHovering
         let recent = hovering ? store.recent.count : 0
-        let volumes: Int? = hovering && Preferences.shared.showVolumes && !store.volumes.isEmpty ? store.listedVolumes.count : nil
         let height = Self.expandedHeight(compact: listed.compact.count,
                                          twoLine: listed.compact.filter(\.showsProgressLine).count, more: listed.more > 0, failed: !store.failed.isEmpty,
-                                         recent: recent, volumes: volumes, hovering: hovering,
+                                         recent: recent, hovering: hovering,
                                          warning: store.logProblem != nil, top: self.height)
-        let lists = (recent > 0 ? 26 + CGFloat(recent) * 26 : 0) + (volumes.map { 26 + CGFloat($0) * 26 } ?? 0)
+        let lists = recent > 0 ? 26 + CGFloat(recent) * 26 : 0
         return (height, lists)
     }
 
     static let rowHeight: CGFloat = 26
     static let twoLineRowHeight: CGFloat = 42
 
-    static func expandedHeight(compact: Int, twoLine: Int = 0, more: Bool, failed: Bool, recent: Int, volumes: Int?, hovering: Bool,
+    static func expandedHeight(compact: Int, twoLine: Int = 0, more: Bool, failed: Bool, recent: Int, hovering: Bool,
                                warning: Bool, top: CGFloat) -> CGFloat {
         func list(_ rows: Int) -> CGFloat { rows > 0 ? 26 + CGFloat(rows) * 26 : 0 }
         let controls: CGFloat = hovering ? 34 + (warning ? 34 : 0) : 0
-        let volumeHeight = volumes.map { 26 + CGFloat($0) * 26 } ?? 0
         let compactHeight: CGFloat = compact > 0 || more ? 8 + CGFloat(compact) * rowHeight + CGFloat(twoLine) * (twoLineRowHeight - rowHeight) + (more ? 22 : 0) + (failed ? 26 : 0) : 0
-        return top + compactHeight + list(recent) + volumeHeight + controls + 12
+        return top + compactHeight + list(recent) + controls + 12
     }
 }
 
@@ -810,10 +715,10 @@ struct IslandView: View {
                 }
                 let room = metrics.expanded(store), overflow = room.height - metrics.maxHeight
                 if overflow > 0 {
-                    ScrollView { VStack(spacing: 8) { pastAndVolumes } }
+                    ScrollView { recentList }
                         .frame(height: max(room.lists - overflow, 60))
-                } else {
-                    pastAndVolumes
+                } else if !store.recent.isEmpty {
+                    recentList
                 }
                 controls
             }
@@ -823,52 +728,7 @@ struct IslandView: View {
         .padding(.horizontal, 18)
     }
 
-    @ViewBuilder private var pastAndVolumes: some View {
-        if !store.recent.isEmpty { recentList }
-        if Preferences.shared.showVolumes && !store.volumes.isEmpty { volumeList }
-    }
-
-    private var volumeList: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Text("Mounted volumes")
-                Spacer()
-                let hidden = store.volumes.count - store.visibleVolumes.count
-                if hidden > 0 && !store.isEditingVolumes { Text("\(hidden) hidden") }
-                Button(store.isEditingVolumes ? "Done" : "Edit") { store.isEditingVolumes.toggle() }
-                    .buttonStyle(.plain)
-                    .foregroundColor(.white.opacity(0.85))
-            }
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundColor(.white.opacity(0.5))
-            .frame(height: 18, alignment: .top)
-            ForEach(store.listedVolumes) { volumeRow($0).frame(height: 26) }
-        }
-    }
-
-    private func volumeRow(_ volume: VolumeStatus) -> some View {
-        let isHidden = store.hiddenVolumes.contains(volume.key)
-        return HStack(spacing: 8) {
-            HStack(spacing: 3) {
-                tick(.green, shown: volume.ingested)
-                tick(.blue, shown: volume.transcoded)
-            }
-            Text(volume.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1).truncationMode(.middle)
-            Spacer(minLength: 8)
-            if store.isEditingVolumes {
-                Button(isHidden ? "Show" : "Hide") { store.toggleHidden(volume) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.85))
-            } else {
-                Text("\(Format.bytes(volume.freeBytes)) free").font(.system(size: 11.5).monospacedDigit())
-                    .foregroundColor(.white.opacity(0.6)).lineLimit(1).fixedSize()
-            }
-        }
-        .opacity(isHidden ? 0.45 : 1)
-    }
-
-    /// Keeps its slot when not shown, so volume names line up.
+    /// Keeps its slot when not shown, so names line up.
     private func tick(_ color: Color, shown: Bool) -> some View {
         Image(systemName: "checkmark.circle")
             .font(.system(size: 13, weight: .semibold))
@@ -1082,9 +942,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         if !pointer { hoverSince = nil } else if hoverSince == nil { hoverSince = Date() }
         // Opening waits until the pointer has rested there for the delay set in Settings; closing doesn't.
         let inside = pointer && (store.isHovering || Date().timeIntervalSince(hoverSince ?? Date()) >= prefs.hoverDelay)
-        if inside && !store.isHovering { store.refreshVolumes() }
         if inside != store.isHovering { store.isHovering = inside }
-        if !inside && store.isEditingVolumes { store.isEditingVolumes = false }
     }
 
     private var notchFrame: NSRect {
@@ -1237,7 +1095,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
 
     func menuWillOpen(_ menu: NSMenu) {
         menuIsOpen = true
-        store.refreshVolumes()
     }
 
     func menuDidClose(_ menu: NSMenu) { menuIsOpen = false }
@@ -1247,29 +1104,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     /// Items themselves can come and go while it is open; the menu takes their size.
     private func refreshOpenMenu() {
         guard menuIsOpen else { return }
-        guard menuContentsKey == menuContents else { return menuNeedsUpdate(menu) }
-        // Same volumes: only their free space may have changed, set in place without a rebuild.
-        for volume in store.visibleVolumes {
-            if let item = volumeItems[volume.path], item.attributedTitle != volumeTitle(volume) {
-                item.attributedTitle = volumeTitle(volume)
-            }
-        }
+        if menuContentsKey != menuContents { menuNeedsUpdate(menu) }
     }
-
-    private var volumeItems: [String: NSMenuItem] = [:]
 
     private var menuContentsKey: String {
         let listed = store.listed
         // A job that starts or stops showing its progress line changes its row's height.
         return [listed.compact.map { $0.id + ($0.showsProgressLine ? "+" : "") }.joined(separator: ","), store.failed.map(\.id).joined(separator: ","),
                 "\(listed.more)", store.recent.map(\.id).joined(separator: ","),
-                prefs.showVolumes ? store.visibleVolumes.map(\.key).joined(separator: ",") : "-",
                 store.logProblem ?? "", Updater.shared.available?.version ?? ""].joined(separator: "|")
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menuContents = menuContentsKey
-        volumeItems = [:]
         menu.removeAllItems()
         if let update = Updater.shared.available {
             let updater = Updater.shared
@@ -1301,19 +1148,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             menu.addItem(withTitle: "Clear Failed Jobs", action: #selector(clearFailedJobs), keyEquivalent: "").target = self
         }
         if !parts.isEmpty { menu.addItem(.separator()) }
-        if prefs.showVolumes {
-            let header = menu.addItem(withTitle: "Mounted Volumes", action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            if store.visibleVolumes.isEmpty {
-                menu.addItem(withTitle: "No volumes to show", action: nil, keyEquivalent: "").isEnabled = false
-            }
-            for volume in store.visibleVolumes {
-                let item = item(for: volume)
-                volumeItems[volume.path] = item
-                menu.addItem(item)
-            }
-            menu.addItem(.separator())
-        }
         // The phones' master switch, for turning them quiet when back at the cart.
         if !PhoneCenter.shared.phones.isEmpty {
             let phone = menu.addItem(withTitle: "Phone notifications", action: #selector(toggleSendToPhone), keyEquivalent: "")
@@ -1331,49 +1165,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
     @objc private func clearFailedJobs() { store.clearFailedJobs() }
 
     @objc private func toggleSendToPhone() { PhoneCenter.shared.sending.toggle() }
-
-    private func item(for volume: VolumeStatus) -> NSMenuItem {
-        let item = NSMenuItem(title: volume.name, action: #selector(reveal), keyEquivalent: "")
-        item.target = self
-        item.representedObject = volume.path
-        item.image = Self.ticks(ingested: volume.ingested, transcoded: volume.transcoded)
-        item.attributedTitle = volumeTitle(volume)
-        if volume.transcoded {
-            item.toolTip = "Ingest and transcoding complete"
-        } else if volume.ingested {
-            item.toolTip = "Ingest complete"
-        }
-        return item
-    }
-
-    private func volumeTitle(_ volume: VolumeStatus) -> NSAttributedString {
-        let title = NSMutableAttributedString(string: volume.name, attributes: [.font: NSFont.menuFont(ofSize: 0)])
-        title.append(NSAttributedString(string: "   \(Format.bytes(volume.freeBytes)) free", attributes: [
-            .font: NSFont.menuFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor,
-        ]))
-        return title
-    }
-
-    /// Two fixed slots, so names line up whichever ticks a volume has.
-    private static func ticks(ingested: Bool, transcoded: Bool) -> NSImage {
-        let slot: CGFloat = 18
-        return NSImage(size: NSSize(width: slot * 2, height: slot), flipped: false) { _ in
-            for (index, color) in [(0, NSColor.systemGreen), (1, NSColor.systemBlue)] {
-                guard index == 0 ? ingested : transcoded else { continue }
-                let shape = NSImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-                let tint = NSImage.SymbolConfiguration(paletteColors: [color])
-                let symbol = NSImage(systemSymbolName: "checkmark.circle", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(shape.applying(tint))
-                symbol?.draw(in: NSRect(x: CGFloat(index) * slot + 1, y: 1, width: slot - 2, height: slot - 2))
-            }
-            return true
-        }
-    }
-
-    @objc private func reveal(_ item: NSMenuItem) {
-        guard let path = item.representedObject as? String else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: path))
-    }
 
     @objc private func showSettings() { SettingsWindow.show(store: store) }
 

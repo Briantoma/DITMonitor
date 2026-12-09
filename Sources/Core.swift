@@ -567,19 +567,6 @@ final class Tracker {
     func clear() { jobs.removeAll() }
 }
 
-struct VolumeStatus: Identifiable, Equatable {
-    var id: String { path }
-    var path: String
-    var name: String
-    /// Remembers a volume between mounts. The disk UUID rather than the name, so hiding one
-    /// "Untitled" card can't hide every other card that happens to share the name.
-    var key: String
-    var freeBytes: Double
-    var totalBytes: Double
-    var ingested = false
-    var transcoded = false
-}
-
 /// One line of the recent list. A reel's offload and transcode share a line, so its two
 /// ticks sit side by side. Anything that went wrong keeps a line of its own.
 struct RecentRow: Identifiable {
@@ -674,77 +661,6 @@ struct PastJob: Codable, Equatable {
         for job in finished { byID[job.id] = PastJob(job) }
         return Array(byID.values.filter { now.timeIntervalSince($0.ended) <= keep }
             .sorted { $0.ended > $1.ended }.prefix(limit))
-    }
-}
-
-extension Array where Element == VolumeStatus {
-    func visible(hidden: Set<String>) -> [VolumeStatus] { filter { !hidden.contains($0.key) } }
-}
-
-/// What Silverstack has on record for a card: files from successful copy jobs, and the
-/// transcodes that belong to those jobs.
-struct IngestRecord: Equatable {
-    var copied: [String: Double] = [:]
-    var rendered: Set<String> = []
-    var renderPending = false
-}
-
-/// Decides the volume ticks. A green tick reads as "safe to format", and Silverstack can't
-/// tell apart two cards with the same name and size, so the files actually on the card are
-/// what count: one that Silverstack didn't copy, at that path and size, means no tick.
-enum VolumeCheck {
-    private static let clipExtensions: Set<String> = ["mov", "mp4", "mxf", "r3d", "braw", "ari", "arx", "mts"]
-    private static let sequence = try! NSRegularExpression(pattern: #"^(.*?)(\d+)-(\d+)(#+)(\.[^.]*)?$"#)
-
-    /// Silverstack records a numbered run of files as one task, like "C0012T1-1##.JPG" for
-    /// "C0012T01.JPG", with the size of the whole run.
-    private static func expand(_ path: String) -> [String]? {
-        let range = NSRange(path.startIndex..., in: path)
-        guard path.contains("#"), let match = sequence.firstMatch(in: path, range: range) else { return nil }
-        func group(_ index: Int) -> String { Range(match.range(at: index), in: path).map { String(path[$0]) } ?? "" }
-        guard let first = Int(group(2)), let last = Int(group(3)), first <= last, last - first < 100_000 else { return nil }
-        let width = group(4).count
-        return (first...last).map {
-            let digits = String($0)
-            return group(1) + String(repeating: "0", count: max(0, width - digits.count)) + digits + group(5)
-        }
-    }
-
-    /// Files are checked as they are read so a large drive can stop at the first mismatch.
-    /// Pass paths relative to the volume, starting with "/".
-    static func isIngested(_ record: IngestRecord, files: AnySequence<(path: String, size: Double)>) -> Bool {
-        var runs: [String: String] = [:]
-        var runSizes: [String: Double] = [:]
-        for (path, size) in record.copied {
-            guard let names = expand(path) else { continue }
-            names.forEach { runs[$0] = path }
-            runSizes[path] = size
-        }
-        var sawFile = false
-        var found: [String: Double] = [:]
-        for file in files {
-            sawFile = true
-            if let run = runs[file.path] {
-                found[run, default: 0] += file.size
-            } else if record.copied[file.path] != file.size {
-                return false
-            }
-        }
-        return sawFile && found.allSatisfy { runSizes[$0.key] == $0.value }
-    }
-
-    static func isTranscoded(_ record: IngestRecord, paths: [String]) -> Bool {
-        guard !record.rendered.isEmpty, !record.renderPending else { return false }
-        let done = Set(record.rendered.map { stem($0) })
-        return paths.filter(isClip).allSatisfy { done.contains(stem($0)) }
-    }
-
-    private static func isClip(_ path: String) -> Bool {
-        clipExtensions.contains((path as NSString).pathExtension.lowercased())
-    }
-
-    private static func stem(_ path: String) -> String {
-        ((path as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
     }
 }
 
