@@ -47,6 +47,11 @@
     background: #000; color: #aaa; font: 12px ui-monospace, Menlo, monospace; padding: 8px; resize: none;
   }
   .hidden { display: none; }
+  #on > summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; }
+  #on > summary::-webkit-details-marker { display: none; }
+  #on > summary::after { content: "Settings ›"; color: #888; font-weight: 400; font-size: 15px; }
+  #on[open] > summary { margin-bottom: 12px; }
+  #on[open] > summary::after { content: "Hide"; }
   details.manual { margin-top: 14px; }
   details.manual summary { color: #0a84ff; font-size: 15px; cursor: pointer; padding: 6px 0; }
   .live h2 { font-size: 15px; margin: 0 0 2px; }
@@ -84,7 +89,7 @@
 
   <!-- iPhone in Safari: notifications only reach pages opened from the Home Screen. -->
   <section class="card hidden" id="add-to-home">
-    <p class="problem hidden" id="not-safari">You're in another browser than Safari: its Add to Home Screen gives a plain letter instead of DIT Monitor's icon. For the right icon, open this page in Safari (Share › Open in Safari, or scan the QR code with the Camera).</p>
+    <p class="problem" id="safari-note">⚠️ Use Safari for best results: other browsers' Add to Home Screen gives a plain letter instead of DIT Monitor's icon. Scanning the QR code with the Camera opens Safari.</p>
     <p>To get notifications on iPhone, add this page to your Home Screen first:</p>
     <ol>
       <li>Tap <b>Share</b> <svg class="share" viewBox="0 0 24 24" fill="none" stroke="#0a84ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M5 11v9h14v-9"/></svg> in Safari's toolbar.</li>
@@ -107,8 +112,9 @@
   <!-- Live progress, once a Mac has sent its live keys with a notification. -->
   <div id="live"></div>
 
-  <section class="card hidden" id="on">
-    <p class="ok">Notifications are on.</p>
+  <!-- Below live progress and folded once set up; open right after turning notifications on. -->
+  <details class="card hidden" id="on">
+    <summary class="ok">Notifications are on</summary>
     <p class="small" id="pairing-help">With Settings › Phone notifications › Add a Phone open on the Mac, the Mac adds this phone by itself.</p>
     <button class="primary" id="send-button">Send to Mac</button>
     <p class="sent hidden" id="sent"></p>
@@ -119,7 +125,7 @@
       <textarea id="code" readonly></textarea>
     </details>
     <button class="quiet" id="turn-off-button">Turn Off Notifications</button>
-  </section>
+  </details>
 
   <p class="small">Notifications go from your Mac straight to your phone's push service. Adding a phone and live progress go through DIT Monitor's relay, encrypted so that only your Mac and your phones can read them.</p>
 </main>
@@ -350,6 +356,7 @@ async function turnOn() {
     subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromBase64URL(key) });
   }
   showSubscription(subscription);
+  $("on").open = true;
   sendToMac();
 }
 
@@ -357,7 +364,9 @@ async function start() {
   if (!key) return show("no-key");
   if (isIOS && !standalone) {
     // Firefox, Chrome, Edge, Opera… on iOS: their Add to Home Screen ignores the page's icon.
-    $("not-safari").classList.toggle("hidden", !/FxiOS|CriOS|EdgiOS|OPiOS|OPT\/|GSA\/|DuckDuckGo|Brave/.test(navigator.userAgent));
+    if (/FxiOS|CriOS|EdgiOS|OPiOS|OPT\/|GSA\/|DuckDuckGo|Brave/.test(navigator.userAgent)) {
+      $("safari-note").textContent = "⚠️ You're not in Safari: this browser's Add to Home Screen gives a plain letter instead of DIT Monitor's icon. Open this page in Safari instead: scan the QR code with the Camera, or copy the address into Safari.";
+    }
     return show("add-to-home");
   }
   if (!canPush) return show("unsupported");
