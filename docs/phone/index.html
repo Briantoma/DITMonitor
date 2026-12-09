@@ -125,6 +125,7 @@
     <p class="small" id="pairing-help">With Settings › Phone notifications › Add a Phone open on the Mac, the Mac adds this phone by itself.</p>
     <button class="primary" id="send-button">Send to Mac</button>
     <p class="sent hidden" id="sent"></p>
+    <p class="small hidden" id="android-tip">Android: for notifications on time while the phone sleeps, set <b>Chrome's</b> battery use (not this web app's) to <b>Unrestricted</b>: Settings › Apps › Chrome › App battery usage.</p>
     <details class="manual">
       <summary>Manual pairing</summary>
       <p class="small">When the Mac has no internet: tap Copy, send the code to the Mac (AirDrop, Messages…), and paste it in Settings › Phone notifications › Add a Phone.</p>
@@ -190,6 +191,7 @@ async function registration() {
 
 // What the Mac pastes: the Mac's key, so it can tell the phone was set up with its own code.
 function showSubscription(subscription) {
+  $("android-tip").classList.toggle("hidden", !/Android/.test(navigator.userAgent));
   const json = subscription.toJSON();
   $("code").value = JSON.stringify({ v: 1, k: key, device: device(), endpoint: json.endpoint, keys: json.keys });
   show("on");
