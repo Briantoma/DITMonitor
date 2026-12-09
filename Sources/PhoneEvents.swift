@@ -234,6 +234,9 @@ struct LiveStatus: Codable, Equatable {
 
     /// Changes worth sending at once rather than at the next minute: a job starting, waiting,
     /// finishing or failing.
+    /// Every running job has a speed: Pace gives none for a job's first 3 s, or "—" while nothing moved.
+    var measured: Bool { jobs.allSatisfy { $0.state != "running" || ($0.speed != nil && $0.speed != Readout.stalled) } }
+
     var shape: String { jobs.map { "\($0.title)|\($0.state)" }.joined(separator: ",") + "#" + String(done.count) }
 }
 

@@ -312,7 +312,9 @@ extension PhoneCenter {
     /// ends or fails, and once more when everything is done.
     func update(_ status: LiveStatus, busy: Bool) {
         guard live, !phones.isEmpty else { return }
-        let changed = status.shape != lastShape
+        // A job just started waits for its first measured speed, so the page never shows it blank;
+        // the minute's update still goes regardless.
+        let changed = status.shape != lastShape && status.measured
         let since = Date().timeIntervalSince(lastLivePut)
         guard (changed && since >= Self.liveSoonest) || (busy && since >= Self.liveEvery) else { return }
         lastShape = status.shape

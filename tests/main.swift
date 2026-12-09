@@ -650,4 +650,13 @@ let detailRows = LiveStatus.details(avgJob)
 check(detailRows.first, ["Size", "100.0 GB"], "details start with the size")
 check(detailRows.contains(["Average speed", Format.speed(1e9)]), true, "details have the average")
 
+// A job just started is sent to the page only once its speed is measured.
+var startStatus = LiveStatus(mac: "M", at: 0, jobs: [.init(title: "A", kind: "Copy", state: "running")])
+check(startStatus.measured, false, "no speed yet")
+startStatus.jobs[0].speed = Readout.stalled
+check(startStatus.measured, false, "nothing moved yet")
+startStatus.jobs[0].speed = "480 MB/s"
+startStatus.jobs.append(.init(title: "V", kind: "Verify", state: "waiting"))
+check(startStatus.measured, true, "first speed reading, waiting jobs don't count")
+
 if failures == 0 { print("All tests passed") } else { exit(1) }
