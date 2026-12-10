@@ -52,6 +52,19 @@ A card's group comes from the entries in Settings, separated by commas: a single
 | Audio cards | CANTAR_SD | 40 MB/s |
 | Other sources | everything else, such as `SSD_01` or `DJI` | 150 MB/s |
 
+## Phone notifications
+
+<p align="center">
+  <img src="docs/phone-settings.png" width="410" alt="Settings, Phone notifications: two phones added, QR code to add another, live progress switched on">
+  <img src="docs/phone-page.png" width="300" alt="Phone page: live progress of a copy, a verify and a Resolve render, a card waiting, and the jobs done today">
+</p>
+
+Job messages on a phone, iPhone or Android, with no account and no app to install. In Settings > Phone notifications, click Add a Phone and scan the QR code with the phone's camera. On iPhone, add the page to the Home Screen and open it from there (iOS 16.4 or later). Tap Turn On Notifications and the phone appears in Settings by itself; without internet, Manual pairing gives a code to paste on the Mac.
+
+Choose which messages go out: all jobs done, a job fails or stops, slow copy, a job stuck for 2 minutes, each job finished, Resolve render done or failed. Finished messages give the average speed. Only when I'm away from the Mac sends nothing while the keyboard or mouse was used in the last 5 minutes. Each phone can be renamed, sent a test or removed.
+
+Live progress on the phone page shows the jobs as the island does, every minute while they run and within seconds when one starts, ends or fails. Messages go from the Mac straight to the phone's push service; adding a phone and live progress go through DIT Monitor's relay, encrypted so only your Mac and your phones can read them.
+
 ## Settings
 
 <p align="center">
