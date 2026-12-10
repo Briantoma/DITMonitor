@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 - 2026-12-10
+
+- Phone notifications: scan the QR code in Settings > Phone notifications to get job messages on a phone, with no app to install. The page also shows live progress, and every message is encrypted and signed by the Mac. On iPhone, add the page to the Home Screen from Safari. On Android, set Chrome's battery use to Unrestricted so messages arrive while the phone sleeps. Send to Phone is in the menu, and phones can be renamed in Settings.
+- Job finished messages give the average speed, with one phone message per card's verifies.
+- Mac notifications for DaVinci Resolve renders, with their own switch. Finished renders keep their final state.
+- Each running job shows its own speed or FPS in its row, and a slow copy gets an orange "slow" beside its kind.
+- The menu bar always names what it measures: Copy, Verify or Upload.
+- The mounted volumes list, its ticks and its Settings section are gone.
+- The island keeps its top row in place when it opens, and opens evenly on both sides without jumping.
+
 ## 1.1.0 - 2026-12-05
 
 - Backup Monitor is now DIT Monitor. Settings, notifications and updates carry over. A copy that updates itself keeps its old file name in Applications; install from the DMG to get "DIT Monitor.app".
